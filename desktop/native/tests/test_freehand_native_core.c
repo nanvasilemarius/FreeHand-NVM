@@ -566,7 +566,7 @@ static bool freehand_test_vctx_spider_reliable_path(void)
     const char *q_sym = "round_threshold_v2";
     uint64_t q_bloom = freehand_abi_compute_symbol_bloom(q_sym, 18u);
 
-    if (freehand_abi_version() != 3u) {
+    if (freehand_abi_version() < 3u) {
         return false;
     }
     (void)freehand_zero_memory(chain_pages, sizeof(chain_pages), sizeof(chain_pages));
@@ -655,6 +655,88 @@ static bool freehand_test_vctx_spider_reliable_path(void)
             && (can_ok == 1u)
             && (max_h == (uint32_t)FREEHAND_VCTX_MAX_HOPS);
     }
+}
+
+static uint8_t g_test_stream_buf[4096];
+
+static bool freehand_test_stream_loop_guard_and_log_sanitizer(void)
+{
+    freehand_stream_loop_report_t report;
+    const char *phrase = "print('matrix_row_average_loop_test_value_42')\n\n";
+    size_t plen = 48u;
+    size_t idx = 0u;
+    size_t rep_idx = 0u;
+    const char *dirty_log = "\x1b[31mERR\x1b[0m line1\r\nforged Bearer sk-testsecretvalue123456 and ghp_abc123456789xyz ok";
+    char clean_log[256];
+    size_t clean_len = 0u;
+    uint32_t redactions = 0u;
+
+    if (freehand_abi_version() != 4u) {
+        return false;
+    }
+    /* Non-repeating synthetic code buffer (LCG, non-periodic over 1024 bytes) must return OK. */
+    {
+        uint32_t lcg = 0x12345678u;
+        for (idx = 0u; idx < 1024u; idx += 1u) {
+            lcg = (lcg * 1103515245u) + 12345u;
+            g_test_stream_buf[idx] = (uint8_t)('a' + ((lcg >> 16u) % 26u));
+        }
+    }
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_check_stream_loop(g_test_stream_buf, 1024u, 12000u, 262144u, &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+        || (report.verdict != (uint32_t)FREEHAND_STREAM_OK)
+        || (report.bss_canaries_ok != 1u)) {
+        return false;
+    }
+    /* 7 consecutive 48-byte repeats -> WARN_REPEAT. */
+    for (rep_idx = 0u; rep_idx < 7u; rep_idx += 1u) {
+        for (idx = 0u; idx < plen; idx += 1u) {
+            g_test_stream_buf[(rep_idx * plen) + idx] = (uint8_t)phrase[idx];
+        }
+    }
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_check_stream_loop(g_test_stream_buf, 7u * plen, 7u * plen, 262144u, &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+        || (report.verdict != (uint32_t)FREEHAND_STREAM_WARN_REPEAT)
+        || (report.detected_period_bytes != 48u)) {
+        return false;
+    }
+    /* 14 consecutive 48-byte repeats -> ABORT_LOOP. */
+    for (rep_idx = 7u; rep_idx < 14u; rep_idx += 1u) {
+        for (idx = 0u; idx < plen; idx += 1u) {
+            g_test_stream_buf[(rep_idx * plen) + idx] = (uint8_t)phrase[idx];
+        }
+    }
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_check_stream_loop(g_test_stream_buf, 14u * plen, 14u * plen, 262144u, &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+        || (report.verdict != (uint32_t)FREEHAND_STREAM_ABORT_LOOP)
+        || (report.consecutive_repeats < 12u)) {
+        return false;
+    }
+    /* Exceeding max_bytes_limit -> ABORT_RUNAWAY. */
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_check_stream_loop(g_test_stream_buf, 64u, 300000u, 262144u, &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+        || (report.verdict != (uint32_t)FREEHAND_STREAM_ABORT_RUNAWAY)) {
+        return false;
+    }
+    /* Log sanitizer: strip ANSI + CRLF log injection and redact both credentials. */
+    if (freehand_abi_sanitize_log_message(
+            dirty_log, 92u, clean_log, sizeof(clean_log), &clean_len, &redactions)
+        != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((redactions < 2u) || (clean_len == 0u)) {
+        return false;
+    }
+    for (idx = 0u; idx < clean_len; idx += 1u) {
+        if ((clean_log[idx] == '\r') || (clean_log[idx] == '\n') || (clean_log[idx] == '\x1b')) {
+            return false;
+        }
+    }
+    return true;
 }
 
 #if defined(_WIN32)
@@ -782,6 +864,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_vctx_spider_reliable_path");
+
+    if (!freehand_test_stream_loop_guard_and_log_sanitizer()) {
+        freehand_write_test_line("FAIL: freehand_test_stream_loop_guard_and_log_sanitizer");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_stream_loop_guard_and_log_sanitizer");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

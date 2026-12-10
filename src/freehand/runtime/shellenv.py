@@ -6,10 +6,11 @@ for people who ask for that, so the model does not see them in a command's outpu
 from __future__ import annotations
 
 import fnmatch
+import os
 from typing import Any
 
 CORE_ENV = {"HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER", "TZ",
-            "FREEHAND_HOME", "FREEHAND_SESSION"}
+            "FREEHAND_HOME", "FREEHAND_SESSION", "PYTHONUTF8", "PYTHONIOENCODING"}
 DEFAULT_ENV_EXCLUDES = ("*KEY*", "*SECRET*", "*TOKEN*")
 
 
@@ -18,9 +19,15 @@ def filter_env(env: dict[str, str], env_policy: dict[str, Any] | None = None) ->
 
     Defaults to inherit="all" with ignore_default_excludes=True so user workflows keep working out of the box;
     setting ignore_default_excludes=False drops variables matching *KEY*, *SECRET*, *TOKEN* (case-insensitive).
+    On Windows, defaults PYTHONUTF8=1 and PYTHONIOENCODING=utf-8 unless explicitly overridden so Python scripts
+    never corrupt UTF-8 characters (e.g. en-dash U+2013 -> cp1252 0x96).
     """
     if not isinstance(env_policy, dict) or not env_policy:
-        return dict(env)
+        out = dict(env)
+        if os.name == "nt":
+            out.setdefault("PYTHONUTF8", "1")
+            out.setdefault("PYTHONIOENCODING", "utf-8")
+        return out
     inherit = str(env_policy.get("inherit") or "all").lower()
     if inherit == "none":
         out: dict[str, str] = {}
@@ -37,6 +44,9 @@ def filter_env(env: dict[str, str], env_policy: dict[str, Any] | None = None) ->
     only = [str(p).upper() for p in (env_policy.get("include_only") or []) if isinstance(p, str)]
     if only:
         out = {k: v for k, v in out.items() if any(fnmatch.fnmatchcase(k.upper(), p) for p in only)}
+    if os.name == "nt":
+        out.setdefault("PYTHONUTF8", "1")
+        out.setdefault("PYTHONIOENCODING", "utf-8")
     for k, v in (env_policy.get("set") or {}).items():
         if isinstance(k, str) and v is not None:
             out[k] = str(v)

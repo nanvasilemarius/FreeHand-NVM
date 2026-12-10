@@ -40,10 +40,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 try:                                   # imported as freehand.runtime.providers
-    from . import auth as _auth, tls_pqc as _tls_pqc
+    from . import auth as _auth, event_log as _event_log, tls_pqc as _tls_pqc
     from .calltrace import mark_cache_points
 except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
+    import event_log as _event_log  # noqa: E402
     import tls_pqc as _tls_pqc  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
@@ -95,11 +96,128 @@ def iter_sse(lines: Any) -> Iterator[tuple[str | None, str]]:
         yield event, "\n".join(data)
 
 
-def read_stream(lines: Any, listener: Callable[[str, dict[str, Any]], Any] | None = None) -> dict[str, Any]:
+def _log_agent(agent: Any, level: str, subsys: str, message: str, **fields: Any) -> None:
+    fn = getattr(agent, "log_event", None)
+    if callable(fn):
+        fn(level, subsys, message, **fields)
+
+
+class _StreamMonitor:
+    """Live stream telemetry (TTFT, tok/s), throttled tool-argument heartbeats, and C99 repetition-loop guard."""
+
+    EMIT_INTERVAL_S = 0.15
+    EMIT_BYTES_STEP = 256
+    GUARD_BYTES_STEP = 512
+    LOCAL_MAX_BYTES = 262144
+
+    def __init__(self, agent: Any) -> None:
+        self.agent = agent
+        self.t0 = time.monotonic()
+        self.ttft_s: float | None = None
+        self.total_bytes = 0
+        self.last_emit_ts = 0.0
+        self.last_emit_bytes = 0
+        self.last_guard_bytes = 0
+        self.warned_loop = False
+        self._tail_parts: list[str] = []
+        self._tail_chars = 0
+        cfg = getattr(agent, "cfg", None) or {}
+        self.guard_enabled = bool(cfg.get("loop_guard", True))
+        host = (urllib.parse.urlparse(str(cfg.get("api_base") or "")).hostname or "").lower()
+        is_local = host in ("127.0.0.1", "localhost", "::1")
+        cfg_cap = cfg.get("stream_loop_max_bytes")
+        self.max_bytes_limit = int(cfg_cap) if cfg_cap is not None else (self.LOCAL_MAX_BYTES if is_local else 0)
+
+    def _append_tail(self, text: str) -> None:
+        self._tail_parts.append(text)
+        self._tail_chars += len(text)
+        if self._tail_chars > 8192:
+            joined = "".join(self._tail_parts)[-4096:]
+            self._tail_parts = [joined]
+            self._tail_chars = len(joined)
+
+    def _tail_snapshot(self, max_chars: int = 4096) -> str:
+        if len(self._tail_parts) > 1:
+            joined = "".join(self._tail_parts)[-4096:]
+            self._tail_parts = [joined]
+            self._tail_chars = len(joined)
+        tail = self._tail_parts[0] if self._tail_parts else ""
+        return tail[-max_chars:]
+
+    def note_delta(self, kind: str, text: str, tool_name: str = "") -> None:
+        if not text:
+            return
+        now_s = time.monotonic()
+        if self.ttft_s is None:
+            self.ttft_s = max(0.0, now_s - self.t0)
+        self.total_bytes += len(text.encode("utf-8", "replace"))
+        self._append_tail(text)
+        if kind == "tool_args":
+            due_time = (now_s - self.last_emit_ts) >= self.EMIT_INTERVAL_S
+            due_bytes = (self.total_bytes - self.last_emit_bytes) >= self.EMIT_BYTES_STEP
+            if self.last_emit_bytes == 0 or due_time or due_bytes:
+                elapsed = max(0.001, now_s - self.t0)
+                decode_s = max(0.001, now_s - (self.t0 + (self.ttft_s or 0.0)))
+                est_tok = max(1, self.total_bytes // 4)
+                self.last_emit_ts = now_s
+                self.last_emit_bytes = self.total_bytes
+                self.agent._on_stream("response.function_call_arguments.delta", {
+                    "name": tool_name or "tool",
+                    "total_bytes": self.total_bytes,
+                    "est_tokens": est_tok,
+                    "elapsed_s": round(elapsed, 1),
+                    "tok_per_s": round(est_tok / decode_s, 1),
+                    "ttft_s": round(self.ttft_s or 0.0, 2),
+                    "tail_preview": self._tail_snapshot(600),
+                })
+        if self.guard_enabled and (self.total_bytes - self.last_guard_bytes) >= self.GUARD_BYTES_STEP:
+            self.last_guard_bytes = self.total_bytes
+            tail_bytes = self._tail_snapshot(4096).encode("utf-8", "replace")
+            report = _event_log.check_stream_loop(tail_bytes, self.total_bytes, self.max_bytes_limit)
+            verdict = report.get("verdict")
+            if verdict == "warn_repeat" and not self.warned_loop:
+                self.warned_loop = True
+                self.agent._on_stream("response.stream_guard.warning", report)
+                _log_agent(
+                    self.agent, "WARN", "guard",
+                    f"Stream repetition warning ({report['consecutive_repeats']}x "
+                    f"{report['detected_period_bytes']}B, {report['total_streamed_bytes']}B total)",
+                    **report,
+                )
+            elif verdict in ("abort_loop", "abort_runaway"):
+                lvl = "SECURITY" if verdict == "abort_runaway" else "ERROR"
+                msg = (f"Stream aborted by C99 loop guard ({verdict}): repeated {report['consecutive_repeats']}x "
+                       f"period={report['detected_period_bytes']}B after {report['total_streamed_bytes']}B streamed.")
+                _log_agent(self.agent, lvl, "guard", msg, **report)
+                self.agent._on_stream("response.stream_guard.warning", report)
+                raise StreamFailure("degenerate_repetition_loop", json.dumps({
+                    "error": {"code": "degenerate_repetition_loop", "message": msg},
+                }))
+
+    def stats(self) -> dict[str, Any]:
+        total_s = max(0.0, time.monotonic() - self.t0)
+        ttft_s = self.ttft_s if self.ttft_s is not None else total_s
+        decode_s = max(0.001, total_s - ttft_s)
+        est_tok = max(0, self.total_bytes // 4)
+        return {
+            "ttft_s": round(ttft_s, 3),
+            "decode_s": round(decode_s, 3),
+            "tok_per_s": round(est_tok / decode_s, 1) if est_tok else 0.0,
+            "streamed_bytes": self.total_bytes,
+        }
+
+
+def read_stream(
+    lines: Any,
+    listener: Callable[[str, dict[str, Any]], Any] | None = None,
+    agent: Any = None,
+) -> dict[str, Any]:
     """Assemble a streamed Responses API call into the response object a non-streamed call returns.
     Output items come from `response.output_item.done` (complete items, including encrypted reasoning); the final
     `response.completed` (or `response.incomplete`) supplies status and usage. Anything else is a failure."""
     items: list[tuple[int, dict[str, Any]]] = []
+    item_names: dict[Any, str] = {}
+    monitor = _StreamMonitor(agent) if agent is not None else None
     for event, data in iter_sse(lines):
         if data.strip() == "[DONE]":
             break
@@ -108,14 +226,29 @@ def read_stream(lines: Any, listener: Callable[[str, dict[str, Any]], Any] | Non
         except json.JSONDecodeError:
             continue
         kind = d.get("type") or event or ""
-        if listener:
-            listener(kind, d)
+        if kind == "response.output_item.added" and isinstance(d.get("item"), dict):
+            it = d["item"]
+            if it.get("type") == "function_call":
+                nm = str(it.get("name") or "tool")
+                item_names[it.get("id")] = nm
+                item_names[d.get("output_index")] = nm
+        if monitor is not None and kind == "response.function_call_arguments.delta":
+            nm = item_names.get(d.get("item_id")) or item_names.get(d.get("output_index")) or "tool"
+            monitor.note_delta("tool_args", str(d.get("delta") or ""), nm)
+        else:
+            if monitor is not None and kind in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+                monitor.note_delta("text" if kind.endswith("output_text.delta") else "reasoning",
+                                   str(d.get("delta") or ""))
+            if listener:
+                listener(kind, d)
         if kind == "response.output_item.done" and isinstance(d.get("item"), dict):
             items.append((int(d.get("output_index", len(items))), d["item"]))
         elif kind in ("response.completed", "response.incomplete"):
             final = dict(d.get("response") or {})
             if items:
                 final["output"] = [it for _, it in sorted(items, key=lambda p: p[0])]
+            if monitor is not None:
+                final["_stream_stats"] = monitor.stats()
             return final
         elif kind == "response.failed":
             err = (d.get("response") or {}).get("error") or {}
@@ -350,7 +483,7 @@ class Responses:
                 agent.fallback_http(f"WebSocket connection failed ({exc}).")
         agent._last_transport = "http"
         agent._response_started = False
-        out = _post(agent, url, headers, body, lambda resp: read_stream(resp, agent._on_stream))
+        out = _post(agent, url, headers, body, lambda resp: read_stream(resp, agent._on_stream, agent=agent))
         # read_stream returns only a completed or incomplete response; a service that ignored "stream" (or a JSON
         # route) answers with one object, which must be one too.
         return check_json_reply(out, lambda d: d.get("status") in ("completed", "incomplete")
@@ -1115,13 +1248,17 @@ class Chat:
         return out
 
     def read_stream(self, lines: Any, agent: Any) -> dict[str, Any]:
-        content, reasoning, model, finish = "", "", None, None
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        model, finish = None, None
         reasoning_details: list[dict[str, Any]] = []
         calls: dict[int, dict[str, Any]] = {}
+        call_arg_parts: dict[int, list[str]] = {}
         usage: dict[str, Any] = {}
         done = False
         started_reasoning = False
         refused = False
+        monitor = _StreamMonitor(agent)
         for _event, data in iter_sse(lines):
             if data.strip() == "[DONE]":
                 done = True
@@ -1147,18 +1284,27 @@ class Chat:
                         if not started_reasoning:
                             started_reasoning = True
                             agent._on_stream("response.reasoning_summary_part.added", {})
-                        reasoning += piece
+                        reasoning_parts.append(piece)
+                        monitor.note_delta("reasoning", piece)
                         agent._on_stream("response.reasoning_summary_text.delta", {"delta": piece})
                 if delta.get("content"):
-                    content += delta["content"]
-                    agent._on_stream("response.output_text.delta", {"delta": delta["content"]})
+                    piece = delta["content"]
+                    content_parts.append(piece)
+                    monitor.note_delta("text", piece)
+                    agent._on_stream("response.output_text.delta", {"delta": piece})
                 for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(int(tc.get("index", len(calls))),
-                                            {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+                    idx = int(tc.get("index", len(calls)))
+                    slot = calls.setdefault(idx, {"id": None, "type": "function",
+                                                  "function": {"name": "", "arguments": ""}})
                     slot["id"] = tc.get("id") or slot["id"]
                     fn = tc.get("function") or {}
-                    slot["function"]["name"] += fn.get("name") or ""
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
+                    fn_name_delta = fn.get("name") or ""
+                    if fn_name_delta:
+                        slot["function"]["name"] += fn_name_delta
+                    arg_delta = fn.get("arguments") or ""
+                    if arg_delta:
+                        call_arg_parts.setdefault(idx, []).append(arg_delta)
+                        monitor.note_delta("tool_args", arg_delta, slot["function"]["name"] or "tool")
                     # Keep vendor tool-call fields (e.g. Gemini 2.5/3 `extra_content.google.thought_signature`).
                     for k, v in tc.items():
                         if k not in ("index", "id", "type", "function") and v is not None:
@@ -1173,8 +1319,12 @@ class Chat:
             agent._on_stream("response.reasoning_summary_part.done", {})
         agent._on_stream("response.output_item.done", {})
         agent._on_stream("response.completed", {})
+        content = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
         msg: dict[str, Any] = {"role": "assistant", "content": content or ("" if calls else None)}
         if calls:
+            for idx, parts in call_arg_parts.items():
+                calls[idx]["function"]["arguments"] = "".join(parts)
             msg["tool_calls"] = [calls[i] for i in sorted(calls)]
             for n, c in enumerate(msg["tool_calls"]):
                 c["id"] = c["id"] or f"call_{n}"
@@ -1185,7 +1335,8 @@ class Chat:
         return {"output": msg, "usage": self.usage(usage), "model": model,
                 "status": "incomplete" if finish == "length" else "completed",
                 "refusal": {"type": "refusal"} if refused or finish == "content_filter" else None,
-                "incomplete_details": {"reason": "length"} if finish == "length" else None}
+                "incomplete_details": {"reason": "length"} if finish == "length" else None,
+                "_stream_stats": monitor.stats()}
 
 # ----------------------------------------------------------------------------------------------------------------- #
 # Claude: adaptive thinking without block_binding (thinking blocks are kept with their signatures, and an edited
@@ -1557,6 +1708,7 @@ class Anthropic:
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+        monitor = _StreamMonitor(agent)
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
@@ -1565,8 +1717,9 @@ class Anthropic:
                     agent._resp = stream
                     try:
                         kinds: dict[int, str] = {}
+                        names: dict[int, str] = {}
                         for event in stream:
-                            self.relay(agent, event, kinds)
+                            self.relay(agent, event, kinds, monitor=monitor, names=names)
                         msg = stream.get_final_message()
                     finally:
                         agent._resp = None
@@ -1606,25 +1759,44 @@ class Anthropic:
                 else None,
                 "refusal": (data.get("stop_details") or {"type": "refusal"}) if stop == "refusal" else None,
                 "input_transformations": data.get("input_transformations"),
+                "_stream_stats": monitor.stats(),
                 "usage": {"input_tokens": int(u.get("input_tokens") or 0) + read + written,
                           "input_tokens_details": {"cached_tokens": read, "cache_write_tokens": written},
                           "output_tokens": int(u.get("output_tokens") or 0),
                           "output_tokens_details": {"reasoning_tokens": 0}}}
 
     @staticmethod
-    def relay(agent: Any, event: Any, kinds: dict[int, str]) -> None:
+    def relay(
+        agent: Any,
+        event: Any,
+        kinds: dict[int, str],
+        monitor: _StreamMonitor | None = None,
+        names: dict[int, str] | None = None,
+    ) -> None:
         """Pass streamed events on in the Responses event names the display understands."""
         t = getattr(event, "type", "")
         if t == "content_block_start":
             kinds[event.index] = event.content_block.type
+            if names is not None and event.content_block.type == "tool_use":
+                names[event.index] = str(getattr(event.content_block, "name", None) or "tool")
             if event.content_block.type == "thinking":
                 agent._on_stream("response.reasoning_summary_part.added", {})
         elif t == "content_block_delta":
             d = event.delta
             if d.type == "text_delta":
+                if monitor is not None:
+                    monitor.note_delta("text", d.text or "")
                 agent._on_stream("response.output_text.delta", {"delta": d.text})
             elif d.type == "thinking_delta":
+                if monitor is not None:
+                    monitor.note_delta("reasoning", d.thinking or "")
                 agent._on_stream("response.reasoning_summary_text.delta", {"delta": d.thinking})
+            elif d.type == "input_json_delta":
+                if monitor is not None:
+                    nm = (names or {}).get(event.index, "tool")
+                    monitor.note_delta("tool_args", str(getattr(d, "partial_json", "") or ""), nm)
+                else:
+                    agent._check_cancel()
             else:
                 agent._check_cancel()
         elif t == "content_block_stop":

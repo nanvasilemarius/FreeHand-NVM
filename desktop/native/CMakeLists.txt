@@ -28,6 +28,8 @@ set(FREEHAND_CORE_SOURCES
     core/freehand_vctx_spider_graph.c
     core/freehand_vctx_reliable_path.c
     core/freehand_vctx_pager.c
+    core/freehand_stream_loop_guard.c
+    core/freehand_log_sanitizer.c
     core/freehand_native_abi.c
 )
 

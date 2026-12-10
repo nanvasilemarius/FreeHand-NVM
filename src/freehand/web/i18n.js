@@ -2154,6 +2154,117 @@
   for (const [lc, entries] of Object.entries(TABS_COMPLETE_I18N)) {
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
+  const LIVE_LOGS_I18N = {
+    zh: {
+      "Live Logs": "实时日志", "Export JSONL": "导出 JSONL", "Export TXT": "导出 TXT",
+      "Auto-follow": "自动跟随", "All subsystems": "全部子系统", "Filter by subsystem": "按子系统过滤",
+      "Search logs…": "搜索日志…", "No log entries match the current filter.": "当前筛选条件下没有日志条目。",
+      "Streaming tool arguments": "正在流式传输工具参数", "Repetition loop warning": "重复循环警告",
+      "Show tail": "显示尾部", "Hide tail": "隐藏尾部",
+    },
+    de: {
+      "Live Logs": "Live-Protokolle", "Export JSONL": "JSONL exportieren", "Export TXT": "TXT exportieren",
+      "Auto-follow": "Auto-Folgen", "All subsystems": "Alle Subsysteme", "Filter by subsystem": "Nach Subsystem filtern",
+      "Search logs…": "Protokolle durchsuchen…", "No log entries match the current filter.": "Keine Protokolleinträge entsprechen dem aktuellen Filter.",
+      "Streaming tool arguments": "Tool-Argumente werden gestreamt", "Repetition loop warning": "Warnung vor Wiederholungsschleife",
+      "Show tail": "Ende anzeigen", "Hide tail": "Ende ausblenden",
+    },
+    fr: {
+      "Live Logs": "Journaux en direct", "Export JSONL": "Exporter JSONL", "Export TXT": "Exporter TXT",
+      "Auto-follow": "Suivi auto", "All subsystems": "Tous les sous-systèmes", "Filter by subsystem": "Filtrer par sous-système",
+      "Search logs…": "Rechercher dans les journaux…", "No log entries match the current filter.": "Aucune entrée ne correspond au filtre actuel.",
+      "Streaming tool arguments": "Diffusion des arguments d'outil", "Repetition loop warning": "Alerte de boucle de répétition",
+      "Show tail": "Afficher la fin", "Hide tail": "Masquer la fin",
+    },
+    es: {
+      "Live Logs": "Registros en vivo", "Export JSONL": "Exportar JSONL", "Export TXT": "Exportar TXT",
+      "Auto-follow": "Auto-seguir", "All subsystems": "Todos los subsistemas", "Filter by subsystem": "Filtrar por subsistema",
+      "Search logs…": "Buscar registros…", "No log entries match the current filter.": "No hay registros que coincidan con el filtro actual.",
+      "Streaming tool arguments": "Transmitiendo argumentos de herramienta", "Repetition loop warning": "Aviso de bucle de repetición",
+      "Show tail": "Mostrar final", "Hide tail": "Ocultar final",
+    },
+    it: {
+      "Live Logs": "Log in diretta", "Export JSONL": "Esporta JSONL", "Export TXT": "Esporta TXT",
+      "Auto-follow": "Segui automaticamente", "All subsystems": "Tutti i sottosistemi", "Filter by subsystem": "Filtra per sottosistema",
+      "Search logs…": "Cerca nei log…", "No log entries match the current filter.": "Nessuna voce di log corrisponde al filtro attuale.",
+      "Streaming tool arguments": "Streaming argomenti strumento", "Repetition loop warning": "Avviso ciclo di ripetizione",
+      "Show tail": "Mostra coda", "Hide tail": "Nascondi coda",
+    },
+    pt: {
+      "Live Logs": "Registos em direto", "Export JSONL": "Exportar JSONL", "Export TXT": "Exportar TXT",
+      "Auto-follow": "Seguir automaticamente", "All subsystems": "Todos os subsistemas", "Filter by subsystem": "Filtrar por subsistema",
+      "Search logs…": "Pesquisar registos…", "No log entries match the current filter.": "Nenhum registo corresponde ao filtro atual.",
+      "Streaming tool arguments": "A transmitir argumentos da ferramenta", "Repetition loop warning": "Aviso de ciclo de repetição",
+      "Show tail": "Mostrar fim", "Hide tail": "Ocultar fim",
+    },
+    nl: {
+      "Live Logs": "Live-logboeken", "Export JSONL": "JSONL exporteren", "Export TXT": "TXT exporteren",
+      "Auto-follow": "Automatisch volgen", "All subsystems": "Alle subsystemen", "Filter by subsystem": "Filteren op subsysteem",
+      "Search logs…": "Logboeken doorzoeken…", "No log entries match the current filter.": "Geen logregels komen overeen met het huidige filter.",
+      "Streaming tool arguments": "Tool-argumenten streamen", "Repetition loop warning": "Waarschuwing herhalingslus",
+      "Show tail": "Staart tonen", "Hide tail": "Staart verbergen",
+    },
+    pl: {
+      "Live Logs": "Dziennik na żywo", "Export JSONL": "Eksportuj JSONL", "Export TXT": "Eksportuj TXT",
+      "Auto-follow": "Auto-śledzenie", "All subsystems": "Wszystkie podsystemy", "Filter by subsystem": "Filtruj wg podsystemu",
+      "Search logs…": "Szukaj w dziennikach…", "No log entries match the current filter.": "Brak wpisów pasujących do bieżącego filtra.",
+      "Streaming tool arguments": "Strumieniowanie argumentów narzędzia", "Repetition loop warning": "Ostrzeżenie o pętli powtórzeń",
+      "Show tail": "Pokaż końcówkę", "Hide tail": "Ukryj końcówkę",
+    },
+    ro: {
+      "Live Logs": "Jurnale live", "Export JSONL": "Exportă JSONL", "Export TXT": "Exportă TXT",
+      "Auto-follow": "Urmărire automată", "All subsystems": "Toate subsistemele", "Filter by subsystem": "Filtrează după subsistem",
+      "Search logs…": "Caută în jurnale…", "No log entries match the current filter.": "Nicio intrare de jurnal nu corespunde filtrului curent.",
+      "Streaming tool arguments": "Se transmit argumentele uneltei", "Repetition loop warning": "Avertisment buclă de repetiție",
+      "Show tail": "Arată finalul", "Hide tail": "Ascunde finalul",
+    },
+    el: {
+      "Live Logs": "Ζωντανά αρχεία καταγραφής", "Export JSONL": "Εξαγωγή JSONL", "Export TXT": "Εξαγωγή TXT",
+      "Auto-follow": "Αυτόματη παρακολούθηση", "All subsystems": "Όλα τα υποσυστήματα", "Filter by subsystem": "Φιλτράρισμα ανά υποσύστημα",
+      "Search logs…": "Αναζήτηση καταγραφών…", "No log entries match the current filter.": "Καμία καταχώρηση δεν ταιριάζει με το τρέχον φίλτρο.",
+      "Streaming tool arguments": "Ροή ορισμάτων εργαλείου", "Repetition loop warning": "Προειδοποίηση βρόχου επανάληψης",
+      "Show tail": "Εμφάνιση τέλους", "Hide tail": "Απόκρυψη τέλους",
+    },
+    sv: {
+      "Live Logs": "Direktloggar", "Export JSONL": "Exportera JSONL", "Export TXT": "Exportera TXT",
+      "Auto-follow": "Följ automatiskt", "All subsystems": "Alla delsystem", "Filter by subsystem": "Filtrera efter delsystem",
+      "Search logs…": "Sök i loggar…", "No log entries match the current filter.": "Inga loggposter matchar det aktuella filtret.",
+      "Streaming tool arguments": "Strömmar verktygsargument", "Repetition loop warning": "Varning för upprepningsloop",
+      "Show tail": "Visa slutet", "Hide tail": "Dölj slutet",
+    },
+    ja: {
+      "Live Logs": "ライブログ", "Export JSONL": "JSONL をエクスポート", "Export TXT": "TXT をエクスポート",
+      "Auto-follow": "自動追従", "All subsystems": "すべてのサブシステム", "Filter by subsystem": "サブシステムで絞り込み",
+      "Search logs…": "ログを検索…", "No log entries match the current filter.": "現在のフィルターに一致するログはありません。",
+      "Streaming tool arguments": "ツール引数をストリーミング中", "Repetition loop warning": "反復ループ警告",
+      "Show tail": "末尾を表示", "Hide tail": "末尾を隠す",
+    },
+    id: {
+      "Live Logs": "Log Langsung", "Export JSONL": "Ekspor JSONL", "Export TXT": "Ekspor TXT",
+      "Auto-follow": "Ikuti otomatis", "All subsystems": "Semua subsistem", "Filter by subsystem": "Filter menurut subsistem",
+      "Search logs…": "Cari log…", "No log entries match the current filter.": "Tidak ada entri log yang cocok dengan filter saat ini.",
+      "Streaming tool arguments": "Mengalirkan argumen alat", "Repetition loop warning": "Peringatan loop pengulangan",
+      "Show tail": "Tampilkan ekor", "Hide tail": "Sembunyikan ekor",
+    },
+    hi: {
+      "Live Logs": "लाइव लॉग्स", "Export JSONL": "JSONL निर्यात करें", "Export TXT": "TXT निर्यात करें",
+      "Auto-follow": "स्वतः अनुसरण", "All subsystems": "सभी उप-प्रणालियाँ", "Filter by subsystem": "उप-प्रणाली द्वारा फ़िल्टर करें",
+      "Search logs…": "लॉग्स खोजें…", "No log entries match the current filter.": "वर्तमान फ़िल्टर से कोई लॉग प्रविष्टि मेल नहीं खाती।",
+      "Streaming tool arguments": "टूल तर्क स्ट्रीम हो रहे हैं", "Repetition loop warning": "पुनरावृत्ति लूप चेतावनी",
+      "Show tail": "अंतिम भाग दिखाएँ", "Hide tail": "अंतिम भाग छिपाएँ",
+    },
+    ar: {
+      "Live Logs": "السجلات المباشرة", "Export JSONL": "تصدير JSONL", "Export TXT": "تصدير TXT",
+      "Auto-follow": "متابعة تلقائية", "All subsystems": "جميع الأنظمة الفرعية", "Filter by subsystem": "تصفية حسب النظام الفرعي",
+      "Search logs…": "البحث في السجلات…", "No log entries match the current filter.": "لا توجد إدخالات سجل تطابق الفلتر الحالي.",
+      "Streaming tool arguments": "جارٍ بث وسائط الأداة", "Repetition loop warning": "تحذير من حلقة تكرار",
+      "Show tail": "إظهار النهاية", "Hide tail": "إخفاء النهاية",
+    },
+  };
+  Object.assign(zh, LIVE_LOGS_I18N.zh);
+  for (const [lc, entries] of Object.entries(LIVE_LOGS_I18N)) {
+    if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
+  }
   function translateFor(text, lang) {
     if (!text || lang === "en") return null;
     const trimmed = String(text).trim();

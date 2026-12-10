@@ -5,7 +5,8 @@
     ["preview", "Web preview", "网页预览"], ["tasks", "Activity", "活动"], ["workspaces", "Workspaces", "工作空间"],
     ["usage", "Usage", "用量"], ["trash", "Trash", "废纸篓"],
     ["skills", "Skills", "技能管理"], ["appearance", "Appearance", "外观"],
-    ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
+    ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"],
+    ["logs", "Live Logs", "实时日志"]];
   const prefs = recall("freehand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
   const shortTok = (n) => {
     const v = Number(n || 0);
@@ -3317,6 +3318,151 @@
         config,
         ...(draftError ? [text(draftError, "lede warn")] : []),
         el("h3", "", tr("Help", "帮助")), ...help);
+    },
+    logs: async (body, sid) => {
+      if (!sid) { explainFolder(body); return; }
+      let activeLevel = "ALL";
+      let activeSubsys = "";
+      let searchQuery = "";
+      let autoFollow = true;
+      let items = [];
+      let counts = { TRACE: 0, DEBUG: 0, INFO: 0, WARN: 0, ERROR: 0, SECURITY: 0 };
+
+      const head = el("div", "logs-head");
+      const title = el("h3", "", tr("Live Logs", "实时日志"));
+      const followLabel = el("label", "logs-follow");
+      const followBox = el("input");
+      followBox.type = "checkbox";
+      followBox.checked = true;
+      followBox.addEventListener("change", () => { autoFollow = followBox.checked; });
+      followLabel.append(followBox, el("span", "", tr("Auto-follow", "自动跟随")));
+      const downloadExport = async (fmt) => {
+        const res = await request("logs-export", { format: fmt }, sid);
+        const blob = new Blob([res.content || ""], { type: res.mime || "text/plain;charset=utf-8" });
+        const link = el("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = res.filename || `freehand-logs.${fmt}`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+        toast(fmt === "txt" ? tr("Export TXT", "导出 TXT") : tr("Export JSONL", "导出 JSONL"));
+      };
+      const btnJsonl = button(tr("Export JSONL", "导出 JSONL"), () => downloadExport("jsonl"), "quiet-btn");
+      const btnTxt = button(tr("Export TXT", "导出 TXT"), () => downloadExport("txt"), "quiet-btn");
+      const btnRefresh = button(tr("Refresh", "刷新"), () => fetchLogs(), "quiet-btn");
+      const headTools = el("span", "logs-tools");
+      headTools.append(followLabel, btnRefresh, btnJsonl, btnTxt);
+      head.append(title, headTools);
+
+      const filters = el("div", "logs-filters");
+      const pillsWrap = el("div", "logs-pills");
+      const subSel = el("select", "logs-select");
+      subSel.title = tr("Filter by subsystem", "按子系统过滤");
+      for (const [val, lbl] of [
+        ["", tr("All subsystems", "全部子系统")], ["stream", "stream"], ["tool", "tool"],
+        ["guard", "guard"], ["vctx", "vctx"], ["c99", "c99"], ["harness", "harness"],
+      ]) {
+        const opt = el("option", "", lbl);
+        opt.value = val;
+        subSel.append(opt);
+      }
+      subSel.addEventListener("change", () => { activeSubsys = subSel.value; fetchLogs(); });
+      const qInput = textBox("", "search", tr("Search logs…", "搜索日志…"));
+      qInput.classList.add("logs-search");
+      let qTimer = 0;
+      qInput.addEventListener("input", () => {
+        searchQuery = qInput.value.trim();
+        clearTimeout(qTimer);
+        qTimer = setTimeout(() => fetchLogs(), 180);
+      });
+      filters.append(pillsWrap, subSel, qInput);
+
+      const list = el("div", "logs-list");
+      const renderPills = () => {
+        const total = Object.values(counts).reduce((a, b) => a + Number(b || 0), 0);
+        const defs = [
+          ["ALL", `${tr("All", "全部")} (${total})`],
+          ["ERROR", `ERROR (${counts.ERROR || 0})`],
+          ["WARN", `WARN (${counts.WARN || 0})`],
+          ["SECURITY", `SEC (${counts.SECURITY || 0})`],
+          ["INFO", `INFO (${counts.INFO || 0})`],
+          ["DEBUG", `DEBUG (${counts.DEBUG || 0})`],
+          ["TRACE", `TRACE (${counts.TRACE || 0})`],
+        ];
+        pillsWrap.replaceChildren(...defs.map(([lv, txt]) => {
+          const b = el("button", `logs-pill lvl-${lv.toLowerCase()}${activeLevel === lv ? " on" : ""}`, txt);
+          b.type = "button";
+          b.addEventListener("click", () => { activeLevel = lv; fetchLogs(); });
+          return b;
+        }));
+      };
+      const rowNode = (rec) => {
+        const lvl = String(rec.level || "INFO").toUpperCase();
+        const r = el("div", `logs-row lvl-${lvl.toLowerCase()}`);
+        const top = el("div", "logs-row-top");
+        top.append(
+          el("span", "logs-time", rec.time || ""),
+          el("span", `logs-lvl lvl-${lvl.toLowerCase()}`, lvl),
+          el("span", "logs-sub", rec.subsys || "core"),
+          el("span", "logs-msg", rec.msg || ""),
+        );
+        if (rec.redactions > 0) {
+          const red = el("span", "logs-redacted", `🔒 ${rec.redactions}`);
+          red.title = "C99 ABI v4 secret redaction applied";
+          top.append(red);
+        }
+        r.append(top);
+        const f = rec.fields || {};
+        const keys = Object.keys(f);
+        if (keys.length) {
+          const kv = el("div", "logs-fields", keys.map((k) => `${k}=${f[k]}`).join(" · "));
+          r.append(kv);
+        }
+        return r;
+      };
+      const drawList = () => {
+        if (!items.length) {
+          list.replaceChildren(el("div", "logs-empty", tr("No log entries match the current filter.", "当前筛选条件下没有日志条目。")));
+          return;
+        }
+        list.replaceChildren(...items.map(rowNode));
+        if (autoFollow) list.scrollTop = list.scrollHeight;
+      };
+      const fetchLogs = async () => {
+        if (!active(body)) return;
+        const params = { limit: "300" };
+        if (activeLevel !== "ALL") params.levels = activeLevel;
+        if (activeSubsys) params.subsys = activeSubsys;
+        if (searchQuery) params.q = searchQuery;
+        try {
+          const data = await request("logs", params, sid);
+          if (!active(body)) return;
+          items = data.items || [];
+          counts = data.counts || counts;
+          renderPills();
+          drawList();
+        } catch (err) {
+          if (active(body)) list.replaceChildren(text(err.message || "Failed to load logs", "wb-error"));
+        }
+      };
+      const onLiveLog = (ev) => {
+        if (!active(body)) { window.removeEventListener("freehand-event-log", onLiveLog); return; }
+        const rec = ev.detail;
+        if (!rec || view.session !== sid) return;
+        const lvl = String(rec.level || "INFO").toUpperCase();
+        counts[lvl] = (counts[lvl] || 0) + 1;
+        renderPills();
+        if (activeLevel !== "ALL" && lvl !== activeLevel) return;
+        if (activeSubsys && rec.subsys !== activeSubsys) return;
+        if (searchQuery && !(`${rec.msg || ""} ${JSON.stringify(rec.fields || {})}`).toLowerCase().includes(searchQuery.toLowerCase())) return;
+        items.push(rec);
+        if (items.length > 300) items.shift();
+        if (items.length === 1) list.replaceChildren(rowNode(rec));
+        else list.append(rowNode(rec));
+        if (autoFollow) list.scrollTop = list.scrollHeight;
+      };
+      window.addEventListener("freehand-event-log", onLiveLog);
+      body.replaceChildren(head, filters, list);
+      await fetchLogs();
     },
   };
 

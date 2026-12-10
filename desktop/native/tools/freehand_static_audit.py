@@ -51,6 +51,8 @@ WIN_C_SOURCES = [
     CORE_DIR / "freehand_vctx_spider_graph.c",
     CORE_DIR / "freehand_vctx_reliable_path.c",
     CORE_DIR / "freehand_vctx_pager.c",
+    CORE_DIR / "freehand_stream_loop_guard.c",
+    CORE_DIR / "freehand_log_sanitizer.c",
     CORE_DIR / "freehand_native_abi.c",
     WIN_DIR / "freehand_windows_encoding.c",
     WIN_DIR / "freehand_windows_server.c",
@@ -76,6 +78,8 @@ CORE_ONLY_SOURCES = [
     CORE_DIR / "freehand_vctx_spider_graph.c",
     CORE_DIR / "freehand_vctx_reliable_path.c",
     CORE_DIR / "freehand_vctx_pager.c",
+    CORE_DIR / "freehand_stream_loop_guard.c",
+    CORE_DIR / "freehand_log_sanitizer.c",
     CORE_DIR / "freehand_native_abi.c",
 ]
 

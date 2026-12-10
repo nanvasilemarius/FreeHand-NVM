@@ -3,7 +3,13 @@
 (() => {
   const T = window.FreehandTerminal;
   const zh = () => document.documentElement.lang === "zh-CN";
-  const tr = (en, cn) => (zh() && cn ? cn : en);
+  const tr = (en, cn) => {
+    if (window.freehandTranslate) {
+      const translated = window.freehandTranslate(en);
+      if (translated && translated !== en) return translated;
+    }
+    return zh() && cn ? cn : en;
+  };
   let summary = null, summaryFor = "", summaryReq = 0, scripts = [], scriptsFor = "";
   let scriptsRevision = 0;
 
@@ -86,6 +92,7 @@
       overviewRow(tr("Files", "文件"), () => openPanel("files"), "file"),
       ...(view.session ? [overviewRow(tr("Changes", "改动"), () => openPanel("changes"), "pencil", "",
         "overview-changes")] : []),
+      ...(view.session ? [overviewRow(tr("Live Logs", "实时日志"), () => openPanel("logs"), "overview")] : []),
       overviewRow(tr(dock.hidden ? "Terminal" : "Hide terminal", dock.hidden ? "终端" : "隐藏终端"),
         () => terminal.toggle(), "terminal", `${MOD}J`, "overview-terminal"),
       ...(view.session ? ["-", editorRow()] : []),
@@ -436,7 +443,7 @@
 
   // ---- the side panel's tabs ----------------------------------------------------------------------------------------
   const TABS = [["changes", "Changes", "改动"], ["files", "Files", "文件"], ["git", "Git", "Git"],
-    ["preview", "Preview", "预览"]];
+    ["preview", "Preview", "预览"], ["logs", "Live Logs", "实时日志"]];
   // in the panel's header, in its title's place: the tab says what the panel shows
   const tabs = el("nav", "drawer-tabs");
   tabs.setAttribute("aria-label", tr("Side panel", "侧边面板"));
@@ -447,7 +454,7 @@
   back.addEventListener("click", () => openPanel("files"));
   tabs.before(back);
   function openPanel(key) {
-    if (!TABS.some(([tab]) => tab === key) || (key === "changes" && !view.session)) key = "files";
+    if (!TABS.some(([tab]) => tab === key) || ((key === "changes" || key === "logs") && !view.session)) key = "files";
     keep("freehand.panelTab", key);
     if (key === "changes") return guard(showChanges)();
     return window.freehandWorkbench.open(key);
@@ -477,7 +484,7 @@
     // changes only in a conversation; else what this conversation changed, if anything, or its files
     const sid = view.session, saved = recall("freehand.panelTab", null);
     const shows = { changes: Boolean(sid), files: true, git: Boolean(summary?.repo),
-      preview: Boolean(sid && recall("freehand.previewURLs", {})[sid]) };
+      preview: Boolean(sid && recall("freehand.previewURLs", {})[sid]), logs: Boolean(sid) };
     openPanel(saved && shows[saved] ? saved : sid && view.changes?.files?.length ? "changes" : "files");
   }
   panelToggle.addEventListener("click", togglePanel);

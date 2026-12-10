@@ -49,6 +49,7 @@ SSD_INDEX_RECORD_BYTES = 80
 MINIMUM_ABI_VERSION = 1
 EXPECTED_ABI_V2_VERSION = 2
 EXPECTED_ABI_V3_VERSION = 3
+EXPECTED_ABI_V4_VERSION = 4
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
@@ -224,6 +225,18 @@ class _AbiVctxSpiderReport(ctypes.Structure):
         ("virtual_total_tokens", ctypes.c_uint64),
         ("staged_tokens", ctypes.c_uint64),
         ("paged_out_tokens", ctypes.c_uint64),
+    ]
+
+
+class _AbiStreamLoopReport(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("verdict", ctypes.c_uint32),
+        ("detected_period_bytes", ctypes.c_uint32),
+        ("consecutive_repeats", ctypes.c_uint32),
+        ("bss_canaries_ok", ctypes.c_uint32),
+        ("usage_percent_tenths", ctypes.c_uint32),
+        ("total_streamed_bytes", ctypes.c_uint64),
     ]
 
 
@@ -455,9 +468,31 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_vctx_health_status.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_check_stream_loop"):
+        library.freehand_abi_check_stream_loop.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.POINTER(_AbiStreamLoopReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_check_stream_loop.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_sanitize_log_message"):
+        library.freehand_abi_sanitize_log_message.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.freehand_abi_sanitize_log_message.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1/v2/v3 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v4 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -465,7 +500,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V3_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V4_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -1229,3 +1264,62 @@ def vctx_health_status_native() -> dict[str, Any]:
         "bss_canaries_ok": bool(canaries_ok.value),
         "max_hops": int(max_hops.value),
     }
+
+
+def check_stream_loop_native(
+    tail_bytes: bytes,
+    total_streamed_bytes: int,
+    max_bytes_limit: int = 0,
+) -> dict[str, Any] | None:
+    """Invoke C99 ABI v4 canary-fenced degenerate repetition-loop & runaway-byte classifier."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 4:
+        return None
+    window = tail_bytes[-4096:] if tail_bytes else b""
+    length = len(window)
+    in_buf = (ctypes.c_uint8 * max(1, length))()
+    if length > 0:
+        ctypes.memmove(in_buf, window, length)
+    report = _AbiStreamLoopReport(struct_size=ctypes.sizeof(_AbiStreamLoopReport))
+    status = _NATIVE_LIBRARY.freehand_abi_check_stream_loop(
+        in_buf,
+        length,
+        max(0, int(total_streamed_bytes)),
+        max(0, int(max_bytes_limit)),
+        ctypes.byref(report),
+        ctypes.sizeof(report),
+    )
+    if status != 0:
+        return None
+    verdict_names = {0: "ok", 1: "warn_repeat", 2: "abort_loop", 3: "abort_runaway"}
+    return {
+        "verdict_code": int(report.verdict),
+        "verdict": verdict_names.get(int(report.verdict), "ok"),
+        "detected_period_bytes": int(report.detected_period_bytes),
+        "consecutive_repeats": int(report.consecutive_repeats),
+        "bss_canaries_ok": bool(report.bss_canaries_ok),
+        "usage_percent": round(int(report.usage_percent_tenths) / 10.0, 1),
+        "total_streamed_bytes": int(report.total_streamed_bytes),
+        "engine": "c99-native",
+    }
+
+
+def sanitize_log_message_native(raw_text: str, max_bytes: int = 2048) -> tuple[str, int] | None:
+    """Invoke C99 ABI v4 CWE-117 log sanitizer and credential redactor."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 4:
+        return None
+    encoded = raw_text.encode("utf-8", "replace")
+    capacity = max(32, min(int(max_bytes) + 1, 16384))
+    out_buf = ctypes.create_string_buffer(capacity)
+    clean_len = ctypes.c_size_t(0)
+    redactions = ctypes.c_uint32(0)
+    status = _NATIVE_LIBRARY.freehand_abi_sanitize_log_message(
+        encoded,
+        len(encoded),
+        out_buf,
+        capacity,
+        ctypes.byref(clean_len),
+        ctypes.byref(redactions),
+    )
+    if status != 0:
+        return None
+    return out_buf.raw[: clean_len.value].decode("utf-8", "replace"), int(redactions.value)

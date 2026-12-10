@@ -1743,6 +1743,7 @@ function showEvent(ev) {
       break;
     }
     case "model_call":
+      clearStreamStrip();
       view.callNodes = new Set();
       view.retry = null;
       drawRetry();
@@ -1750,6 +1751,17 @@ function showEvent(ev) {
       if (view.relist) { view.relist = false; loadOverview().catch(() => {}); }
       closeBlocks();
       working("thinking");
+      break;
+    case "tool_stream":
+      if (!view.replaying) updateStreamStrip(ev);
+      break;
+    case "stream_warning":
+      if (!view.replaying) updateStreamWarning(ev);
+      break;
+    case "event_log":
+      if (!view.replaying && ev.record) {
+        window.dispatchEvent(new CustomEvent("freehand-event-log", { detail: ev.record }));
+      }
       break;
     case "text":
       if (!view.text) {
@@ -1780,6 +1792,7 @@ function showEvent(ev) {
       }
       break;
     case "tool_start":
+      clearStreamStrip();
       view.callNodes = new Set();
       closeBlocks();
       view.tool = addTool(ev.name, ev.args);
@@ -1873,6 +1886,7 @@ function showEvent(ev) {
       setState(ev.state);
       break;
     case "interrupt":
+      clearStreamStrip();
       closeBlocks();
       endGroup();
       add(el("div", "receipt", "Stopped"));
@@ -1893,6 +1907,7 @@ function showEvent(ev) {
       working("thinking");
       break;
     case "turn_end": {
+      clearStreamStrip();
       if (ev.state && !view.replaying) setState(ev.state);
       if (["error", "stopped_usage_limit", "stopped_refusal", "context_full"].includes(ev.status)) rollbackCall();
       view.callNodes = new Set();
@@ -1946,6 +1961,65 @@ function showEvent(ev) {
     default:
       break;
   }
+}
+
+// Live compact stream telemetry strip for long streamed tool-call arguments + C99 repetition-loop warnings.
+const streamStripState = { open: false, last: null, warning: null };
+function renderStreamStrip() {
+  const host = $("stream-strip");
+  if (!host) return;
+  const ev = streamStripState.last;
+  const warn = streamStripState.warning;
+  if (!ev && !warn) { host.hidden = true; host.replaceChildren(); return; }
+  host.hidden = false;
+  const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
+  const bar = el("div", "stream-strip-bar");
+  const dot = el("span", `stream-strip-dot${warn ? " warn" : ""}`);
+  const kb = ev ? ((ev.total_bytes || 0) / 1024).toFixed(1) : "0.0";
+  const labelText = ev
+    ? `${tr("Streaming tool arguments")} (${ev.name || "tool"})… ${kb} KB (~${(ev.est_tokens || 0).toLocaleString()} tok) · ${ev.tok_per_s || 0} tok/s · ${ev.elapsed_s || 0}s`
+    : tr("Repetition loop warning");
+  const summary = el("span", "stream-strip-summary", labelText);
+  bar.append(dot, summary);
+  if (warn) {
+    const badge = el("span", "stream-strip-warn",
+      `⚠ ${tr("Repetition loop warning")}: ${warn.consecutive_repeats || 0}× ${warn.detected_period_bytes || 0}B`);
+    badge.title = `C99 loop guard verdict: ${warn.verdict || "warn_repeat"}`;
+    bar.append(badge);
+  }
+  const controls = el("span", "stream-strip-actions");
+  if (ev && ev.tail_preview) {
+    const toggle = el("button", "quiet stream-strip-btn", streamStripState.open ? tr("Hide tail") : tr("Show tail"));
+    toggle.type = "button";
+    toggle.addEventListener("click", () => { streamStripState.open = !streamStripState.open; renderStreamStrip(); });
+    controls.append(toggle);
+  }
+  const logsBtn = el("button", "quiet stream-strip-btn", tr("Live Logs"));
+  logsBtn.type = "button";
+  logsBtn.addEventListener("click", () => window.freehandWorkbench?.open?.("logs"));
+  controls.append(logsBtn);
+  bar.append(controls);
+  host.replaceChildren(bar);
+  if (streamStripState.open && ev?.tail_preview) {
+    const pre = el("pre", "stream-strip-tail", ev.tail_preview);
+    host.append(pre);
+    pre.scrollTop = pre.scrollHeight;
+  }
+}
+function updateStreamStrip(ev) {
+  streamStripState.last = ev;
+  renderStreamStrip();
+}
+function updateStreamWarning(ev) {
+  streamStripState.warning = ev;
+  renderStreamStrip();
+}
+function clearStreamStrip() {
+  streamStripState.open = false;
+  streamStripState.last = null;
+  streamStripState.warning = null;
+  const host = $("stream-strip");
+  if (host) { host.hidden = true; host.replaceChildren(); }
 }
 
 // A turn ended in session *id*: while the person is elsewhere the Dock (or taskbar) says so, and with notifications

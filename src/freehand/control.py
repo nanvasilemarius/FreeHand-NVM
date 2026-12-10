@@ -453,8 +453,23 @@ class Controller:
                 self.emit({"type": "text", "delta": d.get("delta", "")})
             elif event == "response.reasoning_summary_text.delta":
                 self.emit({"type": "reasoning", "delta": d.get("delta", "")})
+            elif event == "response.function_call_arguments.delta":
+                self.emit({
+                    "type": "tool_stream",
+                    "name": str(d.get("name") or "tool"),
+                    "total_bytes": int(d.get("total_bytes") or 0),
+                    "est_tokens": int(d.get("est_tokens") or 0),
+                    "elapsed_s": float(d.get("elapsed_s") or 0.0),
+                    "tok_per_s": float(d.get("tok_per_s") or 0.0),
+                    "ttft_s": float(d.get("ttft_s") or 0.0),
+                    "tail_preview": str(d.get("tail_preview") or ""),
+                })
+            elif event == "response.stream_guard.warning":
+                self.emit({"type": "stream_warning", **d})
             elif event in ("response.output_item.done", "response.completed", "response.reasoning_summary_part.done"):
                 self.emit({"type": "block_end"})
+        elif kind == "event_log" and isinstance(data.get("record"), dict):
+            self.emit({"type": "event_log", "record": data["record"]})
         elif kind == "tool_start":
             self._turn_tools += 1
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
@@ -1762,6 +1777,29 @@ class Controller:
             lines.extend(f"- `{cmd}`" for cmd in recent_calls)
         return "\n".join(lines) + "\n"
 
+    def logs(
+        self,
+        levels: list[str] | None = None,
+        subsys: str = "",
+        query: str = "",
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        from freehand.runtime import event_log as _event_log
+        return _event_log.read_events(
+            self.agent.log_dir, levels=levels, subsys=subsys, query=query, limit=limit
+        )
+
+    def export_logs(self, fmt: str = "jsonl") -> dict[str, Any]:
+        from freehand.runtime import event_log as _event_log
+        kind = "txt" if str(fmt or "").lower() == "txt" else "jsonl"
+        content, mime = _event_log.export_events(self.agent.log_dir, fmt=kind)
+        return {
+            "format": kind,
+            "filename": f"freehand-logs-{self.dir.name}.{kind}",
+            "mime": mime,
+            "content": content,
+        }
+
     def configure(self, key: str, value: Any) -> None:
         """The model or the reasoning effort of this session (and, like /model, of new ones). Chosen while the model
         works, it is set when the turn is over: a turn does not change model halfway."""
@@ -1771,7 +1809,7 @@ class Controller:
             if value not in offered:
                 raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
                                    else f"The reasoning effort of {model} cannot be set.")
-        if key in ("progress_updates", "next_question", "keep_reasoning_items"):
+        if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
         elif key == "cache_ttl":

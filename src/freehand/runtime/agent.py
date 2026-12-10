@@ -53,6 +53,8 @@ except ImportError:
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
     from . import cache_stack as _cache_stack
+    from . import event_log as _event_log
+    from . import native_core as _native_core
     from . import ssd_bridge as _ssd_bridge
     from . import vctx_spider as _vctx_spider
     from . import providers as _providers
@@ -64,6 +66,8 @@ except ImportError:                    # run as a script (container mode): its o
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
     import cache_stack as _cache_stack  # noqa: E402
+    import event_log as _event_log  # noqa: E402
+    import native_core as _native_core  # noqa: E402
     import ssd_bridge as _ssd_bridge  # noqa: E402
     import vctx_spider as _vctx_spider  # noqa: E402
     import providers as _providers  # noqa: E402
@@ -90,7 +94,7 @@ NON_RETRYABLE_CODES = {
     "chatpass_v2_invalid_authorization_context", "insufficient_quota",
     "quota_exceeded", "usage_limit_reached", "billing_hard_limit_reached", "invalid_api_key",
     "authentication_error", "permission_error", "invalid_request_error", "context_length_exceeded",
-    "model_not_found", "content_policy_violation",
+    "model_not_found", "content_policy_violation", "degenerate_repetition_loop",
 }
 USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
@@ -238,6 +242,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "stream_max_retries": 5,
     "unbounded_connection_retries": True,
     "stream_idle_timeout_ms": 300000,
+    "loop_guard": True,
     "_doc": {
         "model": "logical model name sent to the API (the proxy at api_base maps it to deployments)",
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
@@ -278,6 +283,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stream_max_retries": "stream reconnection retries per transport (0-100, default 5)",
         "unbounded_connection_retries": "keep waiting for failed remote connections until cancelled",
         "stream_idle_timeout_ms": "milliseconds without response data before reconnecting (default 300000)",
+        "loop_guard": "C99 ABI v4 streaming repetition-loop circuit-breaker (default true)",
         "accounts": "gateway prefix -> one account behind it, e.g. {\"gw-\": \"team-a\"}: gw-gpt-6-astra is "
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",
     },
@@ -826,6 +832,7 @@ class Agent:
         self.out_dir = self.log_dir / "outputs"
         for d in (self.log_dir, self.state_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
+        self.events = _event_log.EventLogger(self.log_dir)
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.prompt: str = ""
         self.items: list[dict[str, Any]] = []
@@ -883,13 +890,16 @@ class Agent:
         return tool_specs(self.user)
 
     # ---- files -------------------------------------------------------------------------------------------------- #
+    def log_event(self, level: str, subsys: str, message: str, **fields: Any) -> dict[str, Any]:
+        rec = self.events.emit(level, subsys, message, turn=int(self.meta.get("turn") or 0), **fields)
+        self.observe("event_log", record=rec)
+        return rec
+
     def log(self, msg: str) -> None:
-        line = f"{time.strftime('%H:%M:%S')} {msg}"
-        with open(self.log_dir / "harness.log", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        rec = self.events.emit("INFO", "harness", msg, turn=int(self.meta.get("turn") or 0))
         if self.log_to_stderr:
-            print(line, file=sys.stderr, flush=True)
-        self.observe("log", message=msg)
+            print(f"{rec['time']} {rec['msg']}", file=sys.stderr, flush=True)
+        self.observe("log", message=rec["msg"])
 
     def observe(self, kind: str, **data: Any) -> None:
         if self.observer:
@@ -1278,32 +1288,70 @@ class Agent:
             slot_store = _cache_stack.LlamaCppKvSlotStore(str(self.cfg["api_base"]))
             if is_cold and stack.top_hash and slot_store.is_loopback:
                 slot_store.restore_slot(self.meta.get("session_id", ""), stack.top_hash)
+        self.log_event(
+            "DEBUG", "stream",
+            f"Sending model request ({self.cfg.get('model')})",
+            provider=self.provider.name, items=len(self.items),
+            matched_frames=matched_frames, cold_cache=is_cold,
+        )
         try:
             out = self.provider.send(self._summary_request or self, token, kind)
         except BaseException as exc:
+            err_text = str(getattr(exc, "body", None) or exc)
+            self.log_event(
+                "ERROR", "stream",
+                f"Model request failed ({type(exc).__name__})",
+                latency_s=round(now() - t1, 3),
+                status=getattr(exc, "status", None),
+                code=getattr(exc, "code", None),
+                detail=err_text[:400],
+            )
             self._outcome(False, latency_s=round(now() - t1, 3), error_type=type(exc).__name__,
                           status=getattr(exc, "status", None), code=getattr(exc, "code", None),
-                          error=str(getattr(exc, "body", None) or exc))
+                          error=err_text)
             raise
         out["_latency_s"] = now() - t1
         self.meta["last_cache_ts"] = round(now(), 3)
         self.meta["last_prefix_hash"] = stack.top_hash
         self.meta["last_prefix_hashes"] = stack.prefix_hashes[-256:]
         self.meta["last_matched_prefix_frames"] = matched_frames
+        u_rep = out.get("usage") or {}
+        in_tok = int(u_rep.get("input_tokens") or 0)
+        cached_tok = int((u_rep.get("input_tokens_details") or {}).get("cached_tokens") or 0)
+        out_tok = int(u_rep.get("output_tokens") or 0)
+        s_stats = out.get("_stream_stats") or {}
+        hit_pct = round((cached_tok / in_tok) * 100.0, 1) if in_tok > 0 else 0.0
+        self.log_event(
+            "INFO", "stream",
+            f"Model reply completed ({self.cfg.get('model')})",
+            latency_s=round(out["_latency_s"], 2),
+            ttft_s=s_stats.get("ttft_s"),
+            tok_per_s=s_stats.get("tok_per_s"),
+            in_tok=in_tok, cached_tok=cached_tok, out_tok=out_tok,
+            cache_hit_pct=hit_pct, status=out.get("status"),
+        )
         try:
             offline_entries = _cache_stack.build_offline_stack_entries(stack, self.prompt, self.items)
             _cache_stack.save_offline_stack(self.state_dir / "cache_stack.bin", offline_entries)
             _ssd_bridge.sync_session_blocks(self.state_dir, self.prompt, self.tools, self.items)
             vctx_msgs = [{"role": "system", "content": self.prompt}] + list(self.items)
-            _vctx_spider.sync_virtual_pages(
+            v_sync = _vctx_spider.sync_virtual_pages(
                 self.state_dir.parent,
                 vctx_msgs,
                 model_name=str(self.cfg.get("model") or ""),
                 physical_window_tokens=int(self.cfg.get("context_window") or 0),
                 preset_override=str(self.cfg.get("spider_preset") or "auto"),
             )
-        except OSError:
-            pass
+            self.log_event(
+                "DEBUG", "vctx", "Synced 3-layer virtual context",
+                pages=v_sync.get("page_count"), l1_pages=v_sync.get("l1_pages"),
+                l3_pages=v_sync.get("l3_pages"), engine=_native_core.engine_name(),
+            )
+            health = _native_core.vctx_health_status_native()
+            if health and not health.get("bss_canaries_ok", True):
+                self.log_event("SECURITY", "c99", "C99 VCTX BSS canary mismatch detected", **health)
+        except OSError as exc:
+            self.log_event("WARN", "vctx", f"Offline VCTX sync skipped: {exc}")
         if slot_store is not None and stack.top_hash and slot_store.is_loopback:
             slot_store.save_slot(self.meta.get("session_id", ""), stack.top_hash)
         self._outcome(True, latency_s=round(out["_latency_s"], 3), status=out.get("status"),
@@ -1677,6 +1725,7 @@ class Agent:
             if blocked:
                 return f"bash: blocked by hook: {blocked}"
         t1 = now()
+        self.log_event("DEBUG", "tool", f"Running bash command: {cmd[:180]}", timeout_s=timeout, cwd=str(cwd))
         argv = _resolve_shell(cmd)
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
@@ -1726,6 +1775,12 @@ class Agent:
             if stripped:
                 self.meta["ansi_chars_stripped"] = int(self.meta.get("ansi_chars_stripped") or 0) + stripped
         self.meta["bash_calls"] += 1
+        self.log_event(
+            "WARN" if (rc != 0 or killed) else "INFO", "tool",
+            f"bash exited rc={rc}{' (killed)' if killed else ''}",
+            exit_code=rc, killed=killed, duration_s=round(dur, 2),
+            chars=len(text), chars_stripped=stripped,
+        )
         self.journal("tool_result", tool="bash", exit_code=rc, killed=killed, duration_s=round(dur, 1),
                      chars=len(text), chars_stripped=stripped, output=str(outfile))
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))

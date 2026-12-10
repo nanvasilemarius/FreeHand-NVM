@@ -479,3 +479,48 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .vctx-spider-card { border-color: color-mix(in srgb, var(--ok) 32%, var(--hair)); }
 .vctx-tile-rel { color: var(--soft); font-weight: 500; }
 .vctx-tile-links { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ok); }
+
+/* Live streamed tool-argument status strip & C99 loop-guard warning */
+.stream-strip { margin: 0 auto 8px; max-width: var(--measure); width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 7px 10px; font-size: 12px; color: var(--ink); box-shadow: 0 2px 10px rgba(0,0,0,0.08); }
+.stream-strip-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stream-strip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; animation: streamPulse 1.2s ease-in-out infinite; }
+.stream-strip-dot.warn { background: #e69d2a; }
+@keyframes streamPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+.stream-strip-summary { font-family: var(--mono); font-size: 11.5px; color: var(--muted); flex: 1 1 auto; min-width: 180px; }
+.stream-strip-warn { padding: 2px 7px; border-radius: 99px; background: rgba(230, 157, 42, 0.16); color: #e69d2a; font-weight: 600; font-size: 11px; }
+.stream-strip-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.stream-strip-btn { font-size: 11px; padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; }
+.stream-strip-tail { margin: 7px 0 0; padding: 8px; max-height: 150px; overflow: auto; border-radius: 7px; background: var(--bg); border: 1px solid var(--line); font-family: var(--mono); font-size: 11px; line-height: 1.4; white-space: pre-wrap; word-break: break-all; color: var(--ink); }
+
+/* Workbench Live Logs panel */
+.logs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.logs-head h3 { margin: 0; font-size: 14px; }
+.logs-tools { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.logs-follow { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.logs-filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.logs-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.logs-pill { font-family: var(--mono); font-size: 10.5px; padding: 3px 7px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer; }
+.logs-pill.on { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+.logs-pill.lvl-error.on { border-color: var(--err); color: var(--err); }
+.logs-pill.lvl-warn.on { border-color: #e69d2a; color: #e69d2a; }
+.logs-pill.lvl-security.on { border-color: #c75df2; color: #c75df2; }
+.logs-select, .logs-search { font-size: 12px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.logs-list { display: flex; flex-direction: column; gap: 4px; max-height: calc(100vh - 230px); overflow: auto; font-family: var(--mono); font-size: 11px; }
+.logs-row { padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); }
+.logs-row.lvl-error { border-left: 3px solid var(--err); }
+.logs-row.lvl-warn { border-left: 3px solid #e69d2a; }
+.logs-row.lvl-security { border-left: 3px solid #c75df2; }
+.logs-row.lvl-info { border-left: 3px solid var(--ok); }
+.logs-row.lvl-debug, .logs-row.lvl-trace { border-left: 3px solid var(--line); opacity: 0.88; }
+.logs-row-top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.logs-time { color: var(--muted); font-size: 10.5px; }
+.logs-lvl { font-weight: 700; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg); }
+.logs-lvl.lvl-error { color: var(--err); }
+.logs-lvl.lvl-warn { color: #e69d2a; }
+.logs-lvl.lvl-security { color: #c75df2; }
+.logs-lvl.lvl-info { color: var(--ok); }
+.logs-sub { color: var(--muted); font-size: 10.5px; }
+.logs-msg { color: var(--ink); word-break: break-word; flex: 1 1 160px; }
+.logs-redacted { font-size: 10px; color: #c75df2; }
+.logs-fields { margin-top: 3px; color: var(--muted); font-size: 10.5px; word-break: break-word; }
+.logs-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 12px; }

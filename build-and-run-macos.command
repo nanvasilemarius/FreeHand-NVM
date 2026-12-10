@@ -57,6 +57,8 @@ CORE_SOURCES=(
   "$NATIVE_DIR/core/freehand_vctx_spider_graph.c"
   "$NATIVE_DIR/core/freehand_vctx_reliable_path.c"
   "$NATIVE_DIR/core/freehand_vctx_pager.c"
+  "$NATIVE_DIR/core/freehand_stream_loop_guard.c"
+  "$NATIVE_DIR/core/freehand_log_sanitizer.c"
   "$NATIVE_DIR/core/freehand_native_abi.c"
 )
 

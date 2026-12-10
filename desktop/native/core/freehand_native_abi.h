@@ -26,9 +26,11 @@
 #include "freehand_cache_stack.h"
 #include "freehand_checked_math.h"
 #include "freehand_context_budget.h"
+#include "freehand_log_sanitizer.h"
 #include "freehand_memory_guard.h"
 #include "freehand_offline_stack.h"
 #include "freehand_ssd_bridge.h"
+#include "freehand_stream_loop_guard.h"
 #include "freehand_terminal_cleaner.h"
 #include "freehand_usage_guard.h"
 #include "freehand_vctx_bloom.h"
@@ -52,7 +54,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 3u
+    FREEHAND_NATIVE_ABI_VERSION = 4u
 };
 
 typedef struct freehand_abi_context_input {
@@ -344,6 +346,24 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_health_status(
     uint32_t *record_bytes_out,
     uint32_t *bss_canaries_ok_out,
     uint32_t *max_hops_out
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_check_stream_loop(
+    const uint8_t *tail_bytes,
+    size_t tail_length,
+    uint64_t total_streamed_bytes,
+    uint64_t max_bytes_limit,
+    freehand_stream_loop_report_t *report_out,
+    size_t report_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_sanitize_log_message(
+    const char *raw_input,
+    size_t raw_length,
+    char *clean_out,
+    size_t clean_capacity,
+    size_t *clean_length_out,
+    uint32_t *redactions_out
 );
 
 #endif /* FREEHAND_NATIVE_ABI_H */

@@ -214,7 +214,7 @@ ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_e
             "stream_max_retries", "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction",
             "context_window", "max_output_tokens", "model_options", "service_tier",
             "prompt_mode", "spider_preset", "effective_context_pct", "cache_ttl",
-            "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence"}
+            "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence", "loop_guard"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -563,6 +563,21 @@ class Workbench:
         if action == "vctx-verify":
             c, _ = self.context(data)
             return c.verify_vctx_integrity()
+        if action == "logs":
+            c, _ = self.context(data)
+            raw_levels = str(data.get("levels") or "").strip()
+            levels = [lv.strip().upper() for lv in raw_levels.split(",") if lv.strip()] if raw_levels else None
+            subsys = str(data.get("subsys") or "").strip()
+            query = str(data.get("q") or "").strip()[:200]
+            try:
+                limit = int(data.get("limit") or 300)
+            except (TypeError, ValueError):
+                limit = 300
+            return c.logs(levels=levels, subsys=subsys, query=query, limit=limit)
+        if action == "logs-export":
+            c, _ = self.context(data)
+            fmt = str(data.get("format") or "jsonl").strip().lower()
+            return c.export_logs(fmt=fmt)
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up

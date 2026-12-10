@@ -587,3 +587,34 @@ uint32_t freehand_abi_vctx_health_status(
     *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
     return (uint32_t)FREEHAND_VCTX_OK;
 }
+
+uint32_t freehand_abi_check_stream_loop(
+    const uint8_t *tail_bytes,
+    size_t tail_length,
+    uint64_t total_streamed_bytes,
+    uint64_t max_bytes_limit,
+    freehand_stream_loop_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    if ((report_out == NULL) || (report_struct_size != sizeof(freehand_stream_loop_report_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_check_stream_loop(
+        tail_bytes, tail_length, total_streamed_bytes, max_bytes_limit, report_out
+    );
+}
+
+uint32_t freehand_abi_sanitize_log_message(
+    const char *raw_input,
+    size_t raw_length,
+    char *clean_out,
+    size_t clean_capacity,
+    size_t *clean_length_out,
+    uint32_t *redactions_out
+)
+{
+    return (uint32_t)freehand_sanitize_log_message(
+        raw_input, raw_length, clean_out, clean_capacity, clean_length_out, redactions_out
+    );
+}
