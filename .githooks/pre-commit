@@ -17,6 +17,7 @@ BLOCKED_PATH_PATTERNS = (
 )
 
 SECRET_PATTERNS = (
+    ("Strata API key", re.compile(r"sk-strata-[A-Za-z0-9]{12,}")),
     ("Unsloth API key", re.compile(r"sk-unsloth-[A-Za-z0-9]{12,}")),
     ("OpenAI API key", re.compile(r"sk-(?:proj-|live-)?[A-Za-z0-9_-]{24,}")),
     ("Anthropic API key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),

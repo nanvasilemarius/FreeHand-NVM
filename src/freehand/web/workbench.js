@@ -1991,7 +1991,7 @@
       }
       if (!active(body)) return;
       body.classList.add("models-simple");
-      const localPresets = ["unsloth", "ollama", "lmstudio", "vllm", "llamacpp"];
+      const localPresets = ["strata", "unsloth", "ollama", "lmstudio", "vllm", "llamacpp"];
       const localIds = [...localPresets, "custom"];
       const ordered = [...data.presets.filter((p) => p.id === "chatgpt"),
         ...data.presets.filter((p) => p.id !== "chatgpt" && !localIds.includes(p.id)),
@@ -2405,7 +2405,8 @@
             tile.dataset.service = preset.id;
             const hint = preset.id === "copilot" ? tr("Your Copilot subscription, official SDK", "Copilot 订阅，官方 SDK")
               : preset.id === "chatgpt" ? tr("Your ChatGPT plan, no key", "用 ChatGPT 订阅，无需密钥")
-              : preset.id === "unsloth" ? tr("Runs on this computer · API key", "在本机运行 · API 密钥")
+              : preset.id === "unsloth" || preset.id === "strata"
+                ? tr("Runs on this computer · API key", "在本机运行 · API 密钥")
               : localPresets.includes(preset.id) ? tr("Runs on this computer", "在本机运行")
                 : preset.id === "custom" ? tr("Any compatible endpoint", "任意兼容接口")
                   : preset.config.auth === "google" ? tr("Google Cloud sign-in, no key", "Google Cloud 登录，无需密钥")

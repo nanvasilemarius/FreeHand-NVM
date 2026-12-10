@@ -591,6 +591,7 @@ def resolve_context_window(config: dict[str, Any], model: str | None = None) -> 
                 or item.get("context_window")
                 or item.get("max_model_len")
                 or item.get("n_ctx")
+                or (item.get("meta") or {}).get("n_ctx")
                 or (item.get("meta") or {}).get("n_ctx_train")
             )
             if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and 256 <= raw_ctx <= 100_000_000:

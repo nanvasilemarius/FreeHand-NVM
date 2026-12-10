@@ -160,6 +160,8 @@ def overview() -> dict:
         {"id": "copilot", "name": "GitHub Copilot", "config": {"provider": providers.COPILOT, "auth": "auto"}},
         {"id": "chatgpt", "name": "ChatGPT sign-in", "config": {"provider": providers.RESPONSES,
          "auth": "chatgpt"}},
+        {"id": "strata", "name": "Strata (local)", "config": {"provider": providers.CHAT,
+         "api_base": "http://127.0.0.1:47831/v1", "api_key_env": "STRATA_API_KEY", "auth": "api_key"}},
         {"id": "unsloth", "name": "Unsloth Studio (local)", "config": {"provider": providers.CHAT,
          "api_base": "http://127.0.0.1:8888/v1", "api_key_env": "UNSLOTH_API_KEY", "auth": "api_key"}},
         {"id": "ollama", "name": "Ollama (local)", "config": {"provider": providers.CHAT,

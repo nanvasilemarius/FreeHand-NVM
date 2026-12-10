@@ -170,3 +170,15 @@ def test_resource_toast_rate_limit_settings_defaults_and_validation(tmp_path, mo
         raise AssertionError("Expected WorkbenchError for out-of-range max_count")
     except WorkbenchError as exc:
         assert "resource_toast_max_count" in str(exc)
+
+
+def test_strata_local_preset_registered(tmp_path, monkeypatch):
+    from freehand import connections, session
+
+    monkeypatch.setattr(session.auth, "home", lambda: tmp_path)
+    presets = {p["id"]: p for p in connections.overview()["presets"]}
+    assert "strata" in presets
+    strata = presets["strata"]
+    assert strata["config"]["api_base"] == "http://127.0.0.1:47831/v1"
+    assert strata["config"]["api_key_env"] == "STRATA_API_KEY"
+    assert strata["config"]["auth"] == "api_key"
