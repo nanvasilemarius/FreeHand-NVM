@@ -524,3 +524,28 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .logs-redacted { font-size: 10px; color: #c75df2; }
 .logs-fields { margin-top: 3px; color: var(--muted); font-size: 10.5px; word-break: break-word; }
 .logs-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 12px; }
+.logs-rg-strip { margin-bottom: 8px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.logs-rg-strip.rg-warn { border-color: #e69d2a; color: #e69d2a; }
+.logs-rg-strip.rg-critical_stop { border-color: var(--err); color: var(--err); font-weight: 600; }
+
+/* Settings -> Context Hardware-Adaptive Resource Guard Card */
+.rg-slot { margin: 14px 0 18px; }
+.rg-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
+.rg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rg-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rg-head h3 { margin: 0; font-size: 14px; }
+.rg-badge { font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--line); }
+.rg-badge.rg-ok { color: var(--ok); border-color: var(--ok); }
+.rg-badge.rg-warn { color: #e69d2a; border-color: #e69d2a; }
+.rg-badge.rg-crit { color: var(--err); border-color: var(--err); }
+.rg-bars { display: flex; flex-direction: column; gap: 7px; }
+.rg-bar-top { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; margin-bottom: 3px; }
+.rg-bar-lbl { font-weight: 600; color: var(--ink); }
+.rg-bar-val { font-family: var(--mono); color: var(--muted); font-size: 11px; }
+.rg-bar-track { height: 7px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.rg-bar-fill { height: 100%; background: var(--ok); transition: width 0.25s ease; }
+.rg-bar-fill.warn { background: #e69d2a; }
+.rg-bar-fill.crit { background: var(--err); }
+.rg-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.rg-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.rg-field input { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: 12px; }

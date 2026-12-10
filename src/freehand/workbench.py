@@ -216,6 +216,7 @@ ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_e
             "prompt_mode", "spider_preset", "effective_context_pct", "cache_ttl",
             "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence", "loop_guard",
             "auto_vctx_offload", "resource_guard", "resource_warn_pct", "resource_critical_pct",
+            "resource_vram_warn_pct", "resource_vram_critical_pct", "resource_debounce_ticks",
             "subprocess_max_ram_mb"}
 
 
@@ -583,20 +584,37 @@ class Workbench:
             return c.export_logs(fmt=fmt)
         if action == "resource-status":
             from freehand.runtime import resource_guard as _rg
-            ram_u, ram_t = _rg.probe_system_memory()
-            vram_u, vram_t = _rg.probe_gpu_vram(min_interval_s=0.5)
-            rep = _rg.evaluate_resource_guard(
-                ram_used_bytes=ram_u, ram_total_bytes=ram_t,
-                vram_used_bytes=vram_u, vram_total_bytes=vram_t,
-            )
+            settings = session.load_settings()
+            cfg_src: dict[str, Any] = dict(settings)
             trace: list[dict] = []
             if data.get("session"):
                 try:
                     c, _ = self.context(data)
+                    cfg_src = dict(c.agent.cfg)
                     trace = _rg.read_resource_trace(c.agent.log_dir, limit=60)
                 except WorkbenchError:
                     trace = []
-            return {"status": rep, "trace": trace}
+            ram_u, ram_t, com_u, com_t = _rg.probe_system_memory_full()
+            vram_u, vram_t = _rg.probe_gpu_vram(min_interval_s=0.5)
+            rep = _rg.evaluate_resource_guard(
+                ram_used_bytes=ram_u, ram_total_bytes=ram_t,
+                vram_used_bytes=vram_u, vram_total_bytes=vram_t,
+                commit_used_bytes=com_u, commit_total_bytes=com_t,
+                ram_warn_pct=float(cfg_src.get("resource_warn_pct") or 0.0),
+                ram_critical_pct=float(cfg_src.get("resource_critical_pct") or 0.0),
+                vram_warn_pct=float(cfg_src.get("resource_vram_warn_pct") or 0.0),
+                vram_critical_pct=float(cfg_src.get("resource_vram_critical_pct") or 0.0),
+                debounce_ticks=int(cfg_src.get("resource_debounce_ticks") or 0),
+            )
+            cfg_out = {
+                "resource_guard": bool(cfg_src.get("resource_guard", True)),
+                "resource_warn_pct": float(cfg_src.get("resource_warn_pct") or 0),
+                "resource_critical_pct": float(cfg_src.get("resource_critical_pct") or 0),
+                "resource_vram_warn_pct": float(cfg_src.get("resource_vram_warn_pct") or 0),
+                "resource_vram_critical_pct": float(cfg_src.get("resource_vram_critical_pct") or 0),
+                "resource_debounce_ticks": int(cfg_src.get("resource_debounce_ticks") or 0),
+            }
+            return {"status": rep, "config": cfg_out, "trace": trace}
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up
@@ -817,12 +835,37 @@ class Workbench:
                         "effective_context_pct must be 25, 40, 50, or 100.")
             elif key == "cache_ttl":
                 require(value in ("5m", "1h"), "cache_ttl must be '5m' or '1h'.")
-            elif key in ("keep_reasoning_items", "auto_vctx_offload"):
+            elif key in ("keep_reasoning_items", "auto_vctx_offload", "resource_guard"):
                 require(type(value) is bool, f"{key} must be true or false.")
             else:
                 raise WorkbenchError("Unsupported context default setting.")
             session.save_setting(key, value)
             return {"ok": True, "key": key, "value": value}
+        if action == "resource-config":
+            updates: dict[str, Any] = {}
+            if "resource_guard" in data:
+                require(type(data["resource_guard"]) is bool, "resource_guard must be true or false.")
+                updates["resource_guard"] = data["resource_guard"]
+            for k in ("resource_warn_pct", "resource_critical_pct", "resource_vram_warn_pct",
+                      "resource_vram_critical_pct"):
+                if k in data:
+                    val = float(data[k] or 0)
+                    require(val == 0 or (50.0 <= val <= 99.5), f"{k} must be 0 (Auto) or 50..99.5.")
+                    updates[k] = 0 if val == 0 else round(val, 1)
+            if "resource_debounce_ticks" in data:
+                deb = int(data["resource_debounce_ticks"] or 0)
+                require(0 <= deb <= 15, "resource_debounce_ticks must be 0 (Auto) or 1..15.")
+                updates["resource_debounce_ticks"] = deb
+            for k, v in updates.items():
+                session.save_setting(k, v)
+            if data.get("session"):
+                try:
+                    c, _ = self.context(data)
+                    for k, v in updates.items():
+                        c.configure(k, v)
+                except (WorkbenchError, ControlError):
+                    pass
+            return {"ok": True, "updated": updates}
         c, cwd = self.context(data)
         if action == "terminal":
             operation = data.get("action")

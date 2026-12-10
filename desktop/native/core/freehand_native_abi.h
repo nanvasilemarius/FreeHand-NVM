@@ -33,6 +33,7 @@
 #include "freehand_ssd_bridge.h"
 #include "freehand_stream_loop_guard.h"
 #include "freehand_terminal_cleaner.h"
+#include "freehand_token_estimator.h"
 #include "freehand_usage_guard.h"
 #include "freehand_vctx_bloom.h"
 #include "freehand_vctx_index_codec.h"
@@ -55,7 +56,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 5u
+    FREEHAND_NATIVE_ABI_VERSION = 6u
 };
 
 typedef struct freehand_abi_context_input {
@@ -375,5 +376,12 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_evaluate_resource_guard(
 );
 
 FREEHAND_ABI_EXPORT void freehand_abi_reset_resource_guard(void);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_estimate_tokens(
+    const uint8_t *utf8_bytes,
+    size_t byte_length,
+    freehand_token_stats_t *stats_out,
+    size_t stats_struct_size
+);
 
 #endif /* FREEHAND_NATIVE_ABI_H */

@@ -743,55 +743,133 @@ static bool freehand_test_resource_guard_boundaries(void)
 {
     freehand_resource_sample_t sample;
     freehand_resource_report_t report;
+    const uint64_t gib = 1073741824ULL;
 
-    if (freehand_abi_version() < 5u) {
+    if (freehand_abi_version() < 6u) {
         return false;
     }
     freehand_abi_reset_resource_guard();
+
+    /* 1) Compact 8 GB DDR3 + 4 GB VRAM auto-calibration: RAM warn=78%, crit=90%, VRAM warn=85%, debounce=2. */
     (void)freehand_zero_memory(&sample, sizeof(sample), sizeof(sample));
     sample.struct_size = (uint32_t)sizeof(sample);
-    sample.warn_threshold_tenths = 850u;
-    sample.critical_threshold_tenths = 950u;
-    sample.ram_total_bytes = 16000000000ULL;
-    sample.vram_total_bytes = 8000000000ULL;
-
-    /* 1) Normal load (50% RAM, 60% VRAM) -> OK. */
-    sample.ram_used_bytes = 8000000000ULL;
-    sample.vram_used_bytes = 4800000000ULL;
+    sample.ram_total_bytes = 8ULL * gib;
+    sample.ram_used_bytes = (8ULL * gib * 80u) / 100u;
+    sample.vram_total_bytes = 4ULL * gib;
+    sample.vram_used_bytes = (4ULL * gib * 50u) / 100u;
     report.struct_size = (uint32_t)sizeof(report);
     if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
             != (uint32_t)FREEHAND_STATUS_OK)
-            || (report.verdict != (uint32_t)FREEHAND_RES_OK)
-            || (report.bss_canaries_ok != 1u)) {
+            || (report.eff_ram_warn_tenths != 780u)
+            || (report.eff_ram_crit_tenths != 900u)
+            || (report.eff_vram_warn_tenths != 850u)
+            || (report.eff_debounce_ticks != 2u)
+            || (report.verdict != (uint32_t)FREEHAND_RES_WARN)) {
         return false;
     }
 
-    /* 2) 85.0% RAM boundary -> WARN with RAM_WARN flag. */
-    sample.ram_used_bytes = 13600000000ULL;
-    sample.vram_used_bytes = 4000000000ULL;
+    /* 2) 16 GB RAM + 8 GB VRAM: pre-allocated 97.4% VRAM with 68% RAM must WARN only (no false stop!). */
+    freehand_abi_reset_resource_guard();
+    (void)freehand_zero_memory(&sample, sizeof(sample), sizeof(sample));
+    sample.struct_size = (uint32_t)sizeof(sample);
+    sample.ram_total_bytes = 16ULL * gib;
+    sample.ram_used_bytes = (16ULL * gib * 68u) / 100u;
+    sample.vram_total_bytes = 8ULL * gib;
+    sample.vram_used_bytes = (8ULL * gib * 974u) / 1000u;
     report.struct_size = (uint32_t)sizeof(report);
     if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
             != (uint32_t)FREEHAND_STATUS_OK)
             || (report.verdict != (uint32_t)FREEHAND_RES_WARN)
-            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_RAM_WARN) == 0u)
-            || (report.ram_used_tenths != 850u)) {
+            || (report.eff_vram_crit_tenths != 990u)
+            || (report.eff_debounce_ticks != 3u)) {
         return false;
     }
 
-    /* 3) 95.0% VRAM boundary -> CRITICAL FORCE STOP with VRAM_CRITICAL flag. */
-    sample.ram_used_bytes = 8000000000ULL;
-    sample.vram_used_bytes = 7600000000ULL;
+    /* 3) Combined WDDM paging freeze (97.4% VRAM + 86% RAM): debounced ticks 1 & 2, CRITICAL STOP on tick 3. */
+    sample.ram_used_bytes = (16ULL * gib * 86u) / 100u;
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.verdict != (uint32_t)FREEHAND_RES_WARN)
+            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_DEBOUNCING) == 0u)
+            || (report.consecutive_critical_ticks != 1u)) {
+        return false;
+    }
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.verdict != (uint32_t)FREEHAND_RES_WARN)
+            || (report.consecutive_critical_ticks != 2u)) {
+        return false;
+    }
     report.struct_size = (uint32_t)sizeof(report);
     if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
             != (uint32_t)FREEHAND_STATUS_OK)
             || (report.verdict != (uint32_t)FREEHAND_RES_CRITICAL_STOP)
-            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_VRAM_CRITICAL) == 0u)
-            || (report.consecutive_critical_ticks != 1u)
-            || (report.total_samples != 3u)
-            || (report.total_warnings != 2u)) {
+            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_COMBINED_CRIT) == 0u)
+            || (report.consecutive_critical_ticks != 3u)) {
+        return false;
+    }
+
+    /* 4) 64 GB DDR5 + 24 GB VRAM auto-calibration: RAM warn=90%, crit=97%, VRAM warn=92%, debounce=3. */
+    freehand_abi_reset_resource_guard();
+    (void)freehand_zero_memory(&sample, sizeof(sample), sizeof(sample));
+    sample.struct_size = (uint32_t)sizeof(sample);
+    sample.ram_total_bytes = 64ULL * gib;
+    sample.ram_used_bytes = (64ULL * gib * 50u) / 100u;
+    sample.vram_total_bytes = 24ULL * gib;
+    sample.vram_used_bytes = (24ULL * gib * 50u) / 100u;
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.eff_ram_warn_tenths != 900u)
+            || (report.eff_ram_crit_tenths != 970u)
+            || (report.eff_vram_warn_tenths != 920u)
+            || (report.verdict != (uint32_t)FREEHAND_RES_OK)) {
         return false;
     }
     return freehand_resource_guard_canaries_healthy();
+}
+
+static bool freehand_test_token_estimator_utf8_code_and_base64(void)
+{
+    freehand_token_stats_t stats;
+    const char *code = "def calc(a, b): return {'sum': a + b, 'prod': a * b}\n";
+    /* 3 CJK chars (9 UTF-8 bytes) -> ~5 tokens. */
+    const uint8_t cjk_bytes[9] = {0xE4u, 0xB8u, 0xADu, 0xE6u, 0x96u, 0x87u, 0xE5u, 0xADu, 0x97u};
+    uint8_t b64_buf[256];
+    const char *prefix = "data:image/png;base64,";
+    size_t idx = 0u;
+
+    stats.struct_size = (uint32_t)sizeof(stats);
+    if ((freehand_abi_estimate_tokens((const uint8_t *)code, 53u, &stats, sizeof(stats))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (stats.estimated_tokens < 14u)
+            || (stats.code_symbol_tokens < 6u)
+            || (stats.bss_canaries_ok != 1u)) {
+        return false;
+    }
+    stats.struct_size = (uint32_t)sizeof(stats);
+    if ((freehand_abi_estimate_tokens(cjk_bytes, sizeof(cjk_bytes), &stats, sizeof(stats))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (stats.cjk_multibyte_tokens != 5u)) {
+        return false;
+    }
+    for (idx = 0u; idx < 22u; idx += 1u) {
+        b64_buf[idx] = (uint8_t)prefix[idx];
+    }
+    for (idx = 22u; idx < 222u; idx += 1u) {
+        b64_buf[idx] = (uint8_t)'A';
+    }
+    stats.struct_size = (uint32_t)sizeof(stats);
+    if ((freehand_abi_estimate_tokens(b64_buf, 222u, &stats, sizeof(stats))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (stats.base64_skipped_bytes < 200u)
+            || (stats.estimated_tokens < 85u)
+            || (stats.estimated_tokens > 110u)) {
+        return false;
+    }
+    return freehand_token_estimator_canaries_healthy();
 }
 
 #if defined(_WIN32)
@@ -931,6 +1009,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_resource_guard_boundaries");
+
+    if (!freehand_test_token_estimator_utf8_code_and_base64()) {
+        freehand_write_test_line("FAIL: freehand_test_token_estimator_utf8_code_and_base64");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_token_estimator_utf8_code_and_base64");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

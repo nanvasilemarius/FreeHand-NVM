@@ -2026,14 +2026,15 @@ function clearStreamStrip() {
 }
 
 function handleResourceGuard(ev) {
+  window.dispatchEvent(new CustomEvent("freehand-resource-guard", { detail: ev }));
   const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
   const verdict = String(ev.verdict || "ok");
-  const detail = `RAM ${ev.ram_pct ?? 0}% · VRAM ${ev.vram_pct ?? 0}%`;
+  const detail = `RAM ${ev.ram_pct ?? 0}% · VRAM ${ev.vram_pct ?? 0}% · Commit ${ev.commit_pct ?? 0}%`;
   if (verdict === "critical_stop") {
-    toast(`🛑 ${tr("CRITICAL resource force stop")} (>=${ev.critical_pct || 95}%): ${detail}`, null, "err");
+    toast(`🛑 ${tr("CRITICAL resource force stop")}: ${detail}`, null, "err");
     notice(`${tr("CRITICAL resource force stop")}: ${ev.message || detail}`);
   } else if (verdict === "warn") {
-    toast(`⚠ ${tr("Resource guard warning")} (>=${ev.warn_pct || 85}%): ${detail}`);
+    toast(`⚠ ${tr("Resource guard warning")}: ${detail}`);
   }
 }
 

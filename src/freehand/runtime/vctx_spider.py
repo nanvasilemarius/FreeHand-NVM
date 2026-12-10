@@ -560,7 +560,7 @@ def _message_text_and_tokens(msg: dict[str, Any]) -> tuple[str, int]:
             parts.append(str(fn.get("name", "")))
             parts.append(str(fn.get("arguments", "")))
     joined = " ".join(p for p in parts if p)
-    est_tokens = max(8, (len(joined.encode("utf-8", "replace")) + 3) // 4)
+    est_tokens = max(8, native_core.estimate_tokens(joined))
     return joined, est_tokens
 
 
@@ -795,8 +795,9 @@ def select_spider_bridge(
 
 
 def _estimate_bucket_tokens(prompt_text: str, items: list[dict[str, Any]]) -> dict[str, int]:
-    """Fast deterministic token-bucket estimator matching control.py for C99 Context Rot checks."""
-    sys_tok = max(1, (len(prompt_text) + 3) // 4) if prompt_text else 0
+    """Fast deterministic C99 ABI v6 BPE-aware token-bucket estimator for Context Rot checks."""
+    est = native_core.estimate_tokens
+    sys_tok = est(prompt_text) if prompt_text else 0
     msg_tok = call_tok = out_tok = reas_tok = 0
     for it in items:
         if not isinstance(it, dict):
@@ -805,39 +806,35 @@ def _estimate_bucket_tokens(prompt_text: str, items: list[dict[str, Any]]) -> di
         kind = str(it.get("type") or "")
         if kind == "function_call_output" or role == "tool":
             txt = str(it.get("output") if kind == "function_call_output" else it.get("content") or "")
-            out_tok += max(1, (len(txt) + 3) // 4)
+            out_tok += est(txt)
         elif kind == "function_call":
             txt = str(it.get("arguments") or "")
-            call_tok += max(1, (len(txt) + 3) // 4)
+            call_tok += est(txt)
         elif kind == "reasoning":
             txt = json.dumps(it.get("summary") or it.get("content") or "", ensure_ascii=False)
-            reas_tok += max(1, (len(txt) + 3) // 4)
+            reas_tok += est(txt)
         else:
             if it.get("reasoning_content") or it.get("reasoning"):
                 rtxt = str(it.get("reasoning_content") or it.get("reasoning") or "")
-                reas_tok += max(1, (len(rtxt) + 3) // 4)
+                reas_tok += est(rtxt)
             if isinstance(it.get("tool_calls"), list):
                 for tc in it["tool_calls"]:
                     if isinstance(tc, dict):
                         args = str((tc.get("function") or {}).get("arguments") or "")
-                        call_tok += max(1, (len(args) + 3) // 4)
+                        call_tok += est(args)
             c = it.get("content")
             if isinstance(c, list):
                 for blk in c:
                     if isinstance(blk, dict) and blk.get("type") == "tool_result":
-                        btxt = str(blk.get("content") or "")
-                        out_tok += max(1, (len(btxt) + 3) // 4)
+                        out_tok += est(str(blk.get("content") or ""))
                     elif isinstance(blk, dict) and blk.get("type") == "tool_use":
-                        btxt = json.dumps(blk.get("input") or {}, ensure_ascii=False)
-                        call_tok += max(1, (len(btxt) + 3) // 4)
+                        call_tok += est(json.dumps(blk.get("input") or {}, ensure_ascii=False))
                     elif isinstance(blk, dict) and blk.get("type") == "thinking":
-                        btxt = str(blk.get("thinking") or "")
-                        reas_tok += max(1, (len(btxt) + 3) // 4)
+                        reas_tok += est(str(blk.get("thinking") or ""))
                     else:
-                        btxt = json.dumps(blk, ensure_ascii=False)
-                        msg_tok += max(1, (len(btxt) + 3) // 4)
+                        msg_tok += est(json.dumps(blk, ensure_ascii=False))
             elif isinstance(c, str) and c:
-                msg_tok += max(1, (len(c) + 3) // 4)
+                msg_tok += est(c)
     return {
         "system_tokens": sys_tok,
         "messages_tokens": msg_tok,

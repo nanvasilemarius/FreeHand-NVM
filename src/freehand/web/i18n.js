@@ -2347,21 +2347,96 @@
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
   const RESOURCE_GUARD_I18N = {
-    zh: { "Resource guard warning": "系统资源警戒警告", "CRITICAL resource force stop": "严重资源超限强制停止" },
-    de: { "Resource guard warning": "Ressourcenschutz-Warnung", "CRITICAL resource force stop": "KRITISCHER Ressourcen-Zwangsstopp" },
-    fr: { "Resource guard warning": "Alerte de limite de ressources", "CRITICAL resource force stop": "ARRÊT FORCÉ CRITIQUE des ressources" },
-    es: { "Resource guard warning": "Advertencia de límite de recursos", "CRITICAL resource force stop": "DETENCIÓN FORZADA CRÍTICA de recursos" },
-    it: { "Resource guard warning": "Avviso soglia risorse", "CRITICAL resource force stop": "ARRESTO FORZATO CRITICO risorse" },
-    pt: { "Resource guard warning": "Aviso de limite de recursos", "CRITICAL resource force stop": "PARAGEM FORÇADA CRÍTICA de recursos" },
-    nl: { "Resource guard warning": "Waarschuwing bronnenlimiet", "CRITICAL resource force stop": "KRITIEKE gedwongen stop bronnen" },
-    pl: { "Resource guard warning": "Ostrzeżenie limitu zasobów", "CRITICAL resource force stop": "KRYTYCZNE wymuszone zatrzymanie zasobów" },
-    ro: { "Resource guard warning": "Avertisment limită resurse", "CRITICAL resource force stop": "OPRIRE FORȚATĂ CRITICĂ resurse" },
-    el: { "Resource guard warning": "Προειδοποίηση ορίου πόρων", "CRITICAL resource force stop": "ΚΡΙΣΙΜΗ αναγκαστική διακοπή πόρων" },
-    sv: { "Resource guard warning": "Varning för resursgräns", "CRITICAL resource force stop": "KRITISKT tvångsstopp av resurser" },
-    ja: { "Resource guard warning": "リソース境界警告", "CRITICAL resource force stop": "重大なリソース上限による強制停止" },
-    id: { "Resource guard warning": "Peringatan batas sumber daya", "CRITICAL resource force stop": "PENGHENTIAN PAKSA KRITIS sumber daya" },
-    hi: { "Resource guard warning": "संसाधन सीमा चेतावनी", "CRITICAL resource force stop": "गंभीर संसाधन बलपूर्वक रोक" },
-    ar: { "Resource guard warning": "تحذير حد الموارد", "CRITICAL resource force stop": "إيقاف قسري حرج للموارد" },
+    zh: {
+      "Resource guard warning": "系统资源警戒警告", "CRITICAL resource force stop": "严重资源超限强制停止",
+      "System Resource Guard": "系统资源保护", "Enable Resource Guard": "启用资源保护",
+      "RAM Warn %": "RAM 警告 %", "RAM Stop %": "RAM 停止 %", "VRAM Warn %": "VRAM 警告 %",
+      "VRAM Stop %": "VRAM 停止 %", "Debounce ticks": "防抖周期", "Reset to Auto": "重置为自动", "Pagefile Commit": "页面文件提交",
+    },
+    de: {
+      "Resource guard warning": "Ressourcenschutz-Warnung", "CRITICAL resource force stop": "KRITISCHER Ressourcen-Zwangsstopp",
+      "System Resource Guard": "System-Ressourcenschutz", "Enable Resource Guard": "Ressourcenschutz aktivieren",
+      "RAM Warn %": "RAM Warn %", "RAM Stop %": "RAM Stopp %", "VRAM Warn %": "VRAM Warn %",
+      "VRAM Stop %": "VRAM Stopp %", "Debounce ticks": "Entprell-Ticks", "Reset to Auto": "Auf Auto zurücksetzen", "Pagefile Commit": "Auslagerungsdatei",
+    },
+    fr: {
+      "Resource guard warning": "Alerte de limite de ressources", "CRITICAL resource force stop": "ARRÊT FORCÉ CRITIQUE des ressources",
+      "System Resource Guard": "Protection des ressources", "Enable Resource Guard": "Activer la protection",
+      "RAM Warn %": "Alerte RAM %", "RAM Stop %": "Arrêt RAM %", "VRAM Warn %": "Alerte VRAM %",
+      "VRAM Stop %": "Arrêt VRAM %", "Debounce ticks": "Cycles anti-rebond", "Reset to Auto": "Réinitialiser en Auto", "Pagefile Commit": "Mémoire validée",
+    },
+    es: {
+      "Resource guard warning": "Advertencia de límite de recursos", "CRITICAL resource force stop": "DETENCIÓN FORZADA CRÍTICA de recursos",
+      "System Resource Guard": "Guardia de recursos", "Enable Resource Guard": "Activar guardia de recursos",
+      "RAM Warn %": "Aviso RAM %", "RAM Stop %": "Parada RAM %", "VRAM Warn %": "Aviso VRAM %",
+      "VRAM Stop %": "Parada VRAM %", "Debounce ticks": "Ciclos de confirmación", "Reset to Auto": "Restablecer a Auto", "Pagefile Commit": "Memoria confirmada",
+    },
+    it: {
+      "Resource guard warning": "Avviso soglia risorse", "CRITICAL resource force stop": "ARRESTO FORZATO CRITICO risorse",
+      "System Resource Guard": "Protezione risorse di sistema", "Enable Resource Guard": "Attiva protezione risorse",
+      "RAM Warn %": "Avviso RAM %", "RAM Stop %": "Stop RAM %", "VRAM Warn %": "Avviso VRAM %",
+      "VRAM Stop %": "Stop VRAM %", "Debounce ticks": "Cicli antirimbalzo", "Reset to Auto": "Ripristina Auto", "Pagefile Commit": "Commit paging",
+    },
+    pt: {
+      "Resource guard warning": "Aviso de limite de recursos", "CRITICAL resource force stop": "PARAGEM FORÇADA CRÍTICA de recursos",
+      "System Resource Guard": "Guarda de recursos", "Enable Resource Guard": "Ativar guarda de recursos",
+      "RAM Warn %": "Aviso RAM %", "RAM Stop %": "Paragem RAM %", "VRAM Warn %": "Aviso VRAM %",
+      "VRAM Stop %": "Paragem VRAM %", "Debounce ticks": "Ciclos de confirmação", "Reset to Auto": "Repor Auto", "Pagefile Commit": "Memória confirmada",
+    },
+    nl: {
+      "Resource guard warning": "Waarschuwing bronnenlimiet", "CRITICAL resource force stop": "KRITIEKE gedwongen stop bronnen",
+      "System Resource Guard": "Systeembronnenbeveiliging", "Enable Resource Guard": "Bronnenbeveiliging inschakelen",
+      "RAM Warn %": "RAM waarsch. %", "RAM Stop %": "RAM stop %", "VRAM Warn %": "VRAM waarsch. %",
+      "VRAM Stop %": "VRAM stop %", "Debounce ticks": "Debounce-ticks", "Reset to Auto": "Terug naar Auto", "Pagefile Commit": "Wisselbestand",
+    },
+    pl: {
+      "Resource guard warning": "Ostrzeżenie limitu zasobów", "CRITICAL resource force stop": "KRYTYCZNE wymuszone zatrzymanie zasobów",
+      "System Resource Guard": "Ochrona zasobów systemu", "Enable Resource Guard": "Włącz ochronę zasobów",
+      "RAM Warn %": "Ostrz. RAM %", "RAM Stop %": "Stop RAM %", "VRAM Warn %": "Ostrz. VRAM %",
+      "VRAM Stop %": "Stop VRAM %", "Debounce ticks": "Cykle potwierdzenia", "Reset to Auto": "Przywróć Auto", "Pagefile Commit": "Pamięć zadeklarowana",
+    },
+    ro: {
+      "Resource guard warning": "Avertisment limită resurse", "CRITICAL resource force stop": "OPRIRE FORȚATĂ CRITICĂ resurse",
+      "System Resource Guard": "Protecție resurse sistem", "Enable Resource Guard": "Activează protecția resurselor",
+      "RAM Warn %": "Avert. RAM %", "RAM Stop %": "Oprire RAM %", "VRAM Warn %": "Avert. VRAM %",
+      "VRAM Stop %": "Oprire VRAM %", "Debounce ticks": "Cicluri confirmare", "Reset to Auto": "Resetează pe Auto", "Pagefile Commit": "Memorie paginare",
+    },
+    el: {
+      "Resource guard warning": "Προειδοποίηση ορίου πόρων", "CRITICAL resource force stop": "ΚΡΙΣΙΜΗ αναγκαστική διακοπή πόρων",
+      "System Resource Guard": "Προστασία πόρων συστήματος", "Enable Resource Guard": "Ενεργοποίηση προστασίας πόρων",
+      "RAM Warn %": "Προειδ. RAM %", "RAM Stop %": "Διακοπή RAM %", "VRAM Warn %": "Προειδ. VRAM %",
+      "VRAM Stop %": "Διακοπή VRAM %", "Debounce ticks": "Κύκλοι επιβεβαίωσης", "Reset to Auto": "Επαναφορά σε Auto", "Pagefile Commit": "Δέσμευση σελιδοποίησης",
+    },
+    sv: {
+      "Resource guard warning": "Varning för resursgräns", "CRITICAL resource force stop": "KRITISKT tvångsstopp av resurser",
+      "System Resource Guard": "Systemresursskydd", "Enable Resource Guard": "Aktivera resursskydd",
+      "RAM Warn %": "RAM varning %", "RAM Stop %": "RAM stopp %", "VRAM Warn %": "VRAM varning %",
+      "VRAM Stop %": "VRAM stopp %", "Debounce ticks": "Avstudsningscykler", "Reset to Auto": "Återställ till Auto", "Pagefile Commit": "Växlingsfil",
+    },
+    ja: {
+      "Resource guard warning": "リソース境界警告", "CRITICAL resource force stop": "重大なリソース上限による強制停止",
+      "System Resource Guard": "システムリソース保護", "Enable Resource Guard": "リソース保護を有効化",
+      "RAM Warn %": "RAM 警告 %", "RAM Stop %": "RAM 停止 %", "VRAM Warn %": "VRAM 警告 %",
+      "VRAM Stop %": "VRAM 停止 %", "Debounce ticks": "デバウンス回数", "Reset to Auto": "自動にリセット", "Pagefile Commit": "コミット済みメモリ",
+    },
+    id: {
+      "Resource guard warning": "Peringatan batas sumber daya", "CRITICAL resource force stop": "PENGHENTIAN PAKSA KRITIS sumber daya",
+      "System Resource Guard": "Penjaga Sumber Daya Sistem", "Enable Resource Guard": "Aktifkan Penjaga Sumber Daya",
+      "RAM Warn %": "Peringatan RAM %", "RAM Stop %": "Henti RAM %", "VRAM Warn %": "Peringatan VRAM %",
+      "VRAM Stop %": "Henti VRAM %", "Debounce ticks": "Siklus konfirmasi", "Reset to Auto": "Reset ke Otomatis", "Pagefile Commit": "Commit Pagefile",
+    },
+    hi: {
+      "Resource guard warning": "संसाधन सीमा चेतावनी", "CRITICAL resource force stop": "गंभीर संसाधन बलपूर्वक रोक",
+      "System Resource Guard": "सिस्टम संसाधन सुरक्षा", "Enable Resource Guard": "संसाधन सुरक्षा सक्षम करें",
+      "RAM Warn %": "RAM चेतावनी %", "RAM Stop %": "RAM रोक %", "VRAM Warn %": "VRAM चेतावनी %",
+      "VRAM Stop %": "VRAM रोक %", "Debounce ticks": "पुष्टि चक्र", "Reset to Auto": "ऑटो पर रीसेट करें", "Pagefile Commit": "पेजफ़ाइल कमिट",
+    },
+    ar: {
+      "Resource guard warning": "تحذير حد الموارد", "CRITICAL resource force stop": "إيقاف قسري حرج للموارد",
+      "System Resource Guard": "حماية موارد النظام", "Enable Resource Guard": "تفعيل حماية الموارد",
+      "RAM Warn %": "تحذير RAM %", "RAM Stop %": "إيقاف RAM %", "VRAM Warn %": "تحذير VRAM %",
+      "VRAM Stop %": "إيقاف VRAM %", "Debounce ticks": "دورات التأكيد", "Reset to Auto": "إعادة للتلقائي", "Pagefile Commit": "ذاكرة الصفحات",
+    },
   };
   Object.assign(zh, RESOURCE_GUARD_I18N.zh);
   for (const [lc, entries] of Object.entries(RESOURCE_GUARD_I18N)) {

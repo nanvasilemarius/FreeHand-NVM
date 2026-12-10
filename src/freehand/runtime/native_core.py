@@ -51,6 +51,7 @@ EXPECTED_ABI_V2_VERSION = 2
 EXPECTED_ABI_V3_VERSION = 3
 EXPECTED_ABI_V4_VERSION = 4
 EXPECTED_ABI_V5_VERSION = 5
+EXPECTED_ABI_V6_VERSION = 6
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
@@ -244,13 +245,19 @@ class _AbiStreamLoopReport(ctypes.Structure):
 class _AbiResourceSample(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
-        ("warn_threshold_tenths", ctypes.c_uint32),
-        ("critical_threshold_tenths", ctypes.c_uint32),
+        ("ram_warn_tenths", ctypes.c_uint32),
+        ("ram_critical_tenths", ctypes.c_uint32),
+        ("vram_warn_tenths", ctypes.c_uint32),
+        ("vram_critical_tenths", ctypes.c_uint32),
+        ("debounce_ticks", ctypes.c_uint32),
         ("cpu_percent_tenths", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
         ("ram_used_bytes", ctypes.c_uint64),
         ("ram_total_bytes", ctypes.c_uint64),
         ("vram_used_bytes", ctypes.c_uint64),
         ("vram_total_bytes", ctypes.c_uint64),
+        ("commit_used_bytes", ctypes.c_uint64),
+        ("commit_total_bytes", ctypes.c_uint64),
     ]
 
 
@@ -261,11 +268,31 @@ class _AbiResourceReport(ctypes.Structure):
         ("trigger_flags", ctypes.c_uint32),
         ("ram_used_tenths", ctypes.c_uint32),
         ("vram_used_tenths", ctypes.c_uint32),
+        ("commit_used_tenths", ctypes.c_uint32),
         ("peak_pressure_tenths", ctypes.c_uint32),
         ("bss_canaries_ok", ctypes.c_uint32),
         ("consecutive_critical_ticks", ctypes.c_uint32),
+        ("eff_ram_warn_tenths", ctypes.c_uint32),
+        ("eff_ram_crit_tenths", ctypes.c_uint32),
+        ("eff_vram_warn_tenths", ctypes.c_uint32),
+        ("eff_vram_crit_tenths", ctypes.c_uint32),
+        ("eff_debounce_ticks", ctypes.c_uint32),
+        ("hardware_tier_id", ctypes.c_uint32),
+        ("raw_critical_active", ctypes.c_uint32),
         ("total_samples", ctypes.c_uint64),
         ("total_warnings", ctypes.c_uint64),
+    ]
+
+
+class _AbiTokenStats(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("bss_canaries_ok", ctypes.c_uint32),
+        ("estimated_tokens", ctypes.c_uint64),
+        ("ascii_word_tokens", ctypes.c_uint64),
+        ("code_symbol_tokens", ctypes.c_uint64),
+        ("cjk_multibyte_tokens", ctypes.c_uint64),
+        ("base64_skipped_bytes", ctypes.c_uint64),
     ]
 
 
@@ -532,9 +559,18 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         library.freehand_abi_reset_resource_guard.argtypes = []
         library.freehand_abi_reset_resource_guard.restype = None
 
+    if hasattr(library, "freehand_abi_estimate_tokens"):
+        library.freehand_abi_estimate_tokens.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiTokenStats),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_estimate_tokens.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1..v5 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v6 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -542,7 +578,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V5_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V6_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -1373,22 +1409,33 @@ def evaluate_resource_guard_native(
     ram_total_bytes: int,
     vram_used_bytes: int = 0,
     vram_total_bytes: int = 0,
+    commit_used_bytes: int = 0,
+    commit_total_bytes: int = 0,
     cpu_percent: float = 0.0,
-    warn_pct: float = 85.0,
-    critical_pct: float = 95.0,
+    ram_warn_pct: float = 0.0,
+    ram_critical_pct: float = 0.0,
+    vram_warn_pct: float = 0.0,
+    vram_critical_pct: float = 0.0,
+    debounce_ticks: int = 0,
 ) -> dict[str, Any] | None:
-    """Invoke C99 ABI v5 canary-fenced 85% WARN / 95% CRITICAL FORCE-STOP resource guard."""
-    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 5:
+    """Invoke C99 ABI v6 hardware-adaptive resource guard (0 = Auto calibration per host)."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 6:
         return None
     sample = _AbiResourceSample(
         struct_size=ctypes.sizeof(_AbiResourceSample),
-        warn_threshold_tenths=max(0, int(round(float(warn_pct) * 10.0))),
-        critical_threshold_tenths=max(0, int(round(float(critical_pct) * 10.0))),
+        ram_warn_tenths=max(0, int(round(float(ram_warn_pct or 0.0) * 10.0))),
+        ram_critical_tenths=max(0, int(round(float(ram_critical_pct or 0.0) * 10.0))),
+        vram_warn_tenths=max(0, int(round(float(vram_warn_pct or 0.0) * 10.0))),
+        vram_critical_tenths=max(0, int(round(float(vram_critical_pct or 0.0) * 10.0))),
+        debounce_ticks=max(0, int(debounce_ticks or 0)),
         cpu_percent_tenths=max(0, min(1000, int(round(float(cpu_percent) * 10.0)))),
+        reserved_pad=0,
         ram_used_bytes=max(0, int(ram_used_bytes)),
         ram_total_bytes=max(0, int(ram_total_bytes)),
         vram_used_bytes=max(0, int(vram_used_bytes)),
         vram_total_bytes=max(0, int(vram_total_bytes)),
+        commit_used_bytes=max(0, int(commit_used_bytes)),
+        commit_total_bytes=max(0, int(commit_total_bytes)),
     )
     report = _AbiResourceReport(struct_size=ctypes.sizeof(_AbiResourceReport))
     status = _NATIVE_LIBRARY.freehand_abi_evaluate_resource_guard(
@@ -1406,9 +1453,17 @@ def evaluate_resource_guard_native(
         "trigger_flags": int(report.trigger_flags),
         "ram_pct": round(int(report.ram_used_tenths) / 10.0, 1),
         "vram_pct": round(int(report.vram_used_tenths) / 10.0, 1),
+        "commit_pct": round(int(report.commit_used_tenths) / 10.0, 1),
         "peak_pct": round(int(report.peak_pressure_tenths) / 10.0, 1),
         "bss_canaries_ok": bool(report.bss_canaries_ok),
         "consecutive_critical_ticks": int(report.consecutive_critical_ticks),
+        "eff_ram_warn_pct": round(int(report.eff_ram_warn_tenths) / 10.0, 1),
+        "eff_ram_critical_pct": round(int(report.eff_ram_crit_tenths) / 10.0, 1),
+        "eff_vram_warn_pct": round(int(report.eff_vram_warn_tenths) / 10.0, 1),
+        "eff_vram_critical_pct": round(int(report.eff_vram_crit_tenths) / 10.0, 1),
+        "eff_debounce_ticks": int(report.eff_debounce_ticks),
+        "hardware_tier_id": int(report.hardware_tier_id),
+        "raw_critical_active": bool(report.raw_critical_active),
         "total_samples": int(report.total_samples),
         "total_warnings": int(report.total_warnings),
         "engine": "c99-native",
@@ -1416,6 +1471,119 @@ def evaluate_resource_guard_native(
 
 
 def reset_resource_guard_native() -> None:
-    """Reset C99 ABI v5 resource-guard BSS counters and re-stamp dual canaries."""
+    """Reset C99 ABI v6 resource-guard BSS counters and re-stamp dual canaries."""
     if _NATIVE_LIBRARY is not None and _NATIVE_ABI_VERSION >= 5:
         _NATIVE_LIBRARY.freehand_abi_reset_resource_guard()
+
+
+def estimate_tokens_native(text: str) -> dict[str, Any] | None:
+    """Invoke C99 ABI v6 single-pass BPE-aware UTF-8/code token estimator."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 6:
+        return None
+    raw = text.encode("utf-8", "replace") if text else b""
+    length = len(raw)
+    buf = (ctypes.c_uint8 * max(1, length))()
+    if length > 0:
+        ctypes.memmove(buf, raw, length)
+    stats = _AbiTokenStats(struct_size=ctypes.sizeof(_AbiTokenStats))
+    status = _NATIVE_LIBRARY.freehand_abi_estimate_tokens(
+        buf, length, ctypes.byref(stats), ctypes.sizeof(stats)
+    )
+    if status != 0:
+        return None
+    return {
+        "estimated_tokens": int(stats.estimated_tokens),
+        "ascii_word_tokens": int(stats.ascii_word_tokens),
+        "code_symbol_tokens": int(stats.code_symbol_tokens),
+        "cjk_multibyte_tokens": int(stats.cjk_multibyte_tokens),
+        "base64_skipped_bytes": int(stats.base64_skipped_bytes),
+        "bss_canaries_ok": bool(stats.bss_canaries_ok),
+        "engine": "c99-native",
+    }
+
+
+def estimate_tokens_py(text: str) -> dict[str, Any]:
+    """Pure-Python single-pass token estimator matching C99 freehand_estimate_tokens()."""
+    if not text:
+        return {
+            "estimated_tokens": 0, "ascii_word_tokens": 0, "code_symbol_tokens": 0,
+            "cjk_multibyte_tokens": 0, "base64_skipped_bytes": 0,
+            "bss_canaries_ok": True, "engine": "python-fallback",
+        }
+    raw = text.encode("utf-8", "replace")
+    n = len(raw)
+    idx = word_run = punct_run = word_tok = sym_tok = mb_half = img_tok = skipped_b64 = 0
+    marker = b"base64,"
+    while idx < n:
+        ch = raw[idx]
+        if ch == 98 and raw[idx:idx + 7] == marker:
+            cur = idx + 7
+            while cur < n and (
+                (97 <= raw[cur] <= 122) or (65 <= raw[cur] <= 90) or (48 <= raw[cur] <= 57)
+                or raw[cur] in (95, 43, 47, 61)
+            ):
+                cur += 1
+            if (cur - (idx + 7)) >= 128:
+                if word_run:
+                    word_tok += (word_run + 3) // 4
+                    word_run = 0
+                if punct_run:
+                    sym_tok += (punct_run * 2 + 2) // 3
+                    punct_run = 0
+                skipped_b64 += cur - idx
+                img_tok += 85
+                idx = cur
+                continue
+        if (97 <= ch <= 122) or (65 <= ch <= 90) or (48 <= ch <= 57) or ch == 95:
+            if punct_run:
+                sym_tok += (punct_run * 2 + 2) // 3
+                punct_run = 0
+            word_run += 1
+        elif 0x21 <= ch <= 0x7E:
+            if word_run:
+                word_tok += (word_run + 3) // 4
+                word_run = 0
+            punct_run += 1
+        elif ch >= 0xC0:
+            if word_run:
+                word_tok += (word_run + 3) // 4
+                word_run = 0
+            if punct_run:
+                sym_tok += (punct_run * 2 + 2) // 3
+                punct_run = 0
+            mb_half += 3 if ch >= 0xE0 else 2
+        elif ch <= 0x20:
+            if word_run:
+                word_tok += (word_run + 3) // 4
+                word_run = 0
+            if punct_run:
+                sym_tok += (punct_run * 2 + 2) // 3
+                punct_run = 0
+        idx += 1
+    if word_run:
+        word_tok += (word_run + 3) // 4
+    if punct_run:
+        sym_tok += (punct_run * 2 + 2) // 3
+    cjk_tok = (mb_half + 1) // 2
+    est = word_tok + sym_tok + cjk_tok + img_tok
+    if n > 0 and est == 0:
+        est = 1
+    return {
+        "estimated_tokens": est,
+        "ascii_word_tokens": word_tok,
+        "code_symbol_tokens": sym_tok,
+        "cjk_multibyte_tokens": cjk_tok,
+        "base64_skipped_bytes": skipped_b64,
+        "bss_canaries_ok": True,
+        "engine": "python-fallback",
+    }
+
+
+def estimate_tokens(text: str) -> int:
+    """Fast single-pass BPE-aware token count via C99 ABI v6 when loaded, else Python fallback."""
+    if not text:
+        return 0
+    res = estimate_tokens_native(text)
+    if res is not None:
+        return int(res["estimated_tokens"])
+    return int(estimate_tokens_py(text)["estimated_tokens"])

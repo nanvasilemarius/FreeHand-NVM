@@ -1262,6 +1262,109 @@
       let defaults = data.values.compaction || {};
       let scope = sid ? "current" : "defaults";
       const breakdownSlot = el("div", "context-breakdown-slot");
+      const resourceSlot = el("div", "rg-slot");
+      const renderResourceCard = async () => {
+        if (!active(body)) return;
+        try {
+          const res = await request("resource-status", {}, sid || undefined);
+          if (!active(body)) return;
+          const st = res.status || {};
+          const cfg = res.config || {};
+          let enabledRg = cfg.resource_guard !== false;
+          const verdict = String(st.verdict || "ok");
+          const badgeCls = verdict === "critical_stop" ? "rg-crit" : verdict === "warn" ? "rg-warn" : "rg-ok";
+          const badgeTxt = verdict === "critical_stop" ? "CRITICAL" : verdict === "warn" ? "WARN" : "OK";
+
+          const barRow = (lbl, pct, sub) => {
+            const r = el("div", "rg-bar-row");
+            const top = el("div", "rg-bar-top");
+            top.append(el("span", "rg-bar-lbl", lbl), el("span", "rg-bar-val", `${pct ?? 0}% · ${sub}`));
+            const track = el("div", "rg-bar-track");
+            const fill = el("div", `rg-bar-fill${pct >= 95 ? " crit" : pct >= 85 ? " warn" : ""}`);
+            fill.style.width = `${Math.min(100, Math.max(0, Number(pct || 0)))}%`;
+            track.append(fill);
+            r.append(top, track);
+            return r;
+          };
+
+          const bars = el("div", "rg-bars");
+          bars.append(
+            barRow("RAM", st.ram_pct, `${Math.round(st.ram_used_mb || 0)} / ${Math.round(st.ram_total_mb || 0)} MB (auto ${st.eff_ram_warn_pct ?? 85}% / ${st.eff_ram_critical_pct ?? 95}%)`),
+            ...(Number(st.vram_total_mb || 0) > 0
+              ? [barRow("GPU VRAM", st.vram_pct, `${Math.round(st.vram_used_mb || 0)} / ${Math.round(st.vram_total_mb || 0)} MB (auto ${st.eff_vram_warn_pct ?? 90}% / ${st.eff_vram_critical_pct ?? 99}%)`)]
+              : []),
+            barRow(tr("Pagefile Commit", "页面文件提交"), st.commit_pct, `${Math.round(st.commit_used_mb || 0)} / ${Math.round(st.commit_total_mb || 0)} MB`),
+          );
+
+          const mkNum = (lbl, cur, autoVal, minV, maxV) => {
+            const w = el("label", "rg-field");
+            w.append(el("span", "", lbl));
+            const inp = textBox(cur ? String(cur) : "", "number", `Auto (${autoVal})`);
+            inp.min = String(minV);
+            inp.max = String(maxV);
+            inp.step = maxV > 20 ? "0.5" : "1";
+            w.append(inp);
+            return { wrap: w, input: inp };
+          };
+          const fRamW = mkNum(tr("RAM Warn %", "RAM 警告 %"), cfg.resource_warn_pct, `${st.eff_ram_warn_pct ?? 85}%`, 50, 96);
+          const fRamC = mkNum(tr("RAM Stop %", "RAM 强制停止 %"), cfg.resource_critical_pct, `${st.eff_ram_critical_pct ?? 95}%`, 55, 99.5);
+          const fVramW = mkNum(tr("VRAM Warn %", "VRAM 警告 %"), cfg.resource_vram_warn_pct, `${st.eff_vram_warn_pct ?? 90}%`, 50, 96);
+          const fVramC = mkNum(tr("VRAM Stop %", "VRAM 强制停止 %"), cfg.resource_vram_critical_pct, `${st.eff_vram_critical_pct ?? 99}%`, 55, 99.5);
+          const fDeb = mkNum(tr("Debounce ticks", "防抖周期"), cfg.resource_debounce_ticks, `${st.eff_debounce_ticks ?? 3}`, 1, 15);
+
+          const grid = el("div", "rg-inputs");
+          grid.append(fRamW.wrap, fRamC.wrap, fVramW.wrap, fVramC.wrap, fDeb.wrap);
+
+          const saveRg = button(tr("Save", "保存"), async () => {
+            await post("resource-config", {
+              resource_guard: enabledRg,
+              resource_warn_pct: fRamW.input.value.trim() ? Number(fRamW.input.value) : 0,
+              resource_critical_pct: fRamC.input.value.trim() ? Number(fRamC.input.value) : 0,
+              resource_vram_warn_pct: fVramW.input.value.trim() ? Number(fVramW.input.value) : 0,
+              resource_vram_critical_pct: fVramC.input.value.trim() ? Number(fVramC.input.value) : 0,
+              resource_debounce_ticks: fDeb.input.value.trim() ? Number(fDeb.input.value) : 0,
+            }, sid || undefined);
+            toast(tr("System Resource Guard", "系统资源保护") + " · " + tr("Save", "保存"));
+            renderResourceCard();
+          }, "ink");
+          const resetRg = button(tr("Reset to Auto", "重置为自动"), async () => {
+            await post("resource-config", {
+              resource_guard: true,
+              resource_warn_pct: 0, resource_critical_pct: 0,
+              resource_vram_warn_pct: 0, resource_vram_critical_pct: 0,
+              resource_debounce_ticks: 0,
+            }, sid || undefined);
+            toast(tr("Reset to Auto", "重置为自动"));
+            renderResourceCard();
+          });
+          const refreshRg = button(tr("Refresh", "刷新"), () => renderResourceCard(), "quiet-btn");
+
+          const hdr = el("div", "rg-head");
+          const leftH = el("div", "rg-head-left");
+          leftH.append(
+            el("h3", "", tr("System Resource Guard", "系统资源保护")),
+            el("span", "ctx-badge native", `Auto · ${st.hardware_profile || "Adaptive"}`),
+            el("span", `rg-badge ${badgeCls}`, badgeTxt),
+          );
+          hdr.append(leftH, refreshRg);
+
+          const box = el("div", "rg-card");
+          box.append(
+            hdr,
+            bars,
+            card(
+              tr("Enable Resource Guard", "启用资源保护"),
+              "C99 ABI v6 hardware-adaptive RAM/VRAM/Commit protection with sustained debounce and Windows Job limits (leave blank for Auto).",
+              toggle(enabledRg, (on) => { enabledRg = on; }, tr("Enable Resource Guard", "启用资源保护")),
+            ),
+            grid,
+            actions("", resetRg, saveRg),
+          );
+          resourceSlot.replaceChildren(box);
+        } catch (err) {
+          if (active(body)) resourceSlot.replaceChildren(text(err?.message || "Resource guard unavailable", "wb-error"));
+        }
+      };
       const renderBreakdown = async () => {
         if (!sid) {
           try {
@@ -1793,6 +1896,7 @@
         }, "ink");
         body.replaceChildren(
           breakdownSlot,
+          resourceSlot,
           el("h3", "", tr("Rolling summary settings", "滚动摘要设置")),
           card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
             + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
@@ -1808,6 +1912,7 @@
       };
       draw();
       renderBreakdown();
+      renderResourceCard();
     },
     // Models, as a newcomer meets it: what new conversations will use and whether it works, the connections as
     // rows that open in place (model from a list, effort from three steps, the key pasted where it is missing),
@@ -3348,7 +3453,27 @@
       };
       const btnJsonl = button(tr("Export JSONL", "导出 JSONL"), () => downloadExport("jsonl"), "quiet-btn");
       const btnTxt = button(tr("Export TXT", "导出 TXT"), () => downloadExport("txt"), "quiet-btn");
-      const btnRefresh = button(tr("Refresh", "刷新"), () => fetchLogs(), "quiet-btn");
+      const rgStrip = el("div", "logs-rg-strip");
+      const updateRgStrip = (st) => {
+        if (!st) return;
+        const v = String(st.verdict || "ok").toUpperCase();
+        rgStrip.className = `logs-rg-strip rg-${st.verdict || "ok"}`;
+        rgStrip.textContent = `RAM ${st.ram_pct ?? 0}% · VRAM ${st.vram_pct ?? 0}% · Commit ${st.commit_pct ?? 0}% · ${v} · ${st.hardware_profile || "Auto"} (${st.engine || "c99"})`;
+      };
+      const fetchRgStrip = async () => {
+        try {
+          const r = await request("resource-status", {}, sid);
+          if (active(body)) updateRgStrip(r.status);
+        } catch {
+          // Ignore transient disconnect.
+        }
+      };
+      const onLiveRg = (ev) => {
+        if (!active(body)) { window.removeEventListener("freehand-resource-guard", onLiveRg); return; }
+        if (ev.detail) updateRgStrip(ev.detail);
+      };
+      window.addEventListener("freehand-resource-guard", onLiveRg);
+      const btnRefresh = button(tr("Refresh", "刷新"), () => { fetchLogs(); fetchRgStrip(); }, "quiet-btn");
       const headTools = el("span", "logs-tools");
       headTools.append(followLabel, btnRefresh, btnJsonl, btnTxt);
       head.append(title, headTools);
@@ -3461,7 +3586,8 @@
         if (autoFollow) list.scrollTop = list.scrollHeight;
       };
       window.addEventListener("freehand-event-log", onLiveLog);
-      body.replaceChildren(head, filters, list);
+      body.replaceChildren(head, rgStrip, filters, list);
+      fetchRgStrip();
       await fetchLogs();
     },
   };

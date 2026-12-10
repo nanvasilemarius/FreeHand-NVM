@@ -1118,8 +1118,9 @@ class Controller:
         tokens = int(self.agent.meta.get("last_context_tokens") or 0)
         for r in rows:                               # the API counts tokens for the whole; an item gets its share
             r["tokens"] = round(tokens * r["chars"] / total) if tokens else round(r["chars"] / 4)
+        from freehand.runtime import native_core as _nc
         prompt_text = str(getattr(self.agent, "prompt", "") or "")
-        system_tokens = round(len(prompt_text) / 4) if prompt_text else 0
+        system_tokens = _nc.estimate_tokens(prompt_text) if prompt_text else 0
         messages_tokens = sum(r["tokens"] for r in rows if r["kind"] in ("user", "assistant", "note"))
         tool_calls_tokens = sum(r["tokens"] for r in rows if r["kind"] == "call")
         tool_outputs_tokens = sum(r["tokens"] for r in rows if r["kind"] == "result")
@@ -1812,9 +1813,18 @@ class Controller:
             if value not in offered:
                 raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
                                    else f"The reasoning effort of {model} cannot be set.")
-        if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard", "auto_vctx_offload"):
+        if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard",
+                   "auto_vctx_offload", "resource_guard"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
+        elif key in ("resource_warn_pct", "resource_critical_pct", "resource_vram_warn_pct",
+                     "resource_vram_critical_pct"):
+            if type(value) not in (int, float) or not (0 <= float(value) <= 99.5):
+                raise ControlError(f"{key} must be 0 (Auto) or between 50 and 99.5.")
+            value = 0 if float(value) == 0 else round(float(value), 1)
+        elif key == "resource_debounce_ticks":
+            if type(value) is not int or not (0 <= value <= 15):
+                raise ControlError("resource_debounce_ticks must be 0 (Auto) or 1..15.")
         elif key == "cache_ttl":
             if value not in ("5m", "1h"):
                 raise ControlError("cache_ttl must be '5m' or '1h'.")

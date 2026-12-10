@@ -1,9 +1,11 @@
 # =============================================================================
 # FILE:         test_resource_guard.py
-# COMPONENT:    FreeHand Test Suite (C99 ABI v5 Resource Guard & Watchdog)
-# PURPOSE:      Verify C99 ABI v5 vs Python parity across 85% WARN and 95%
-#               CRITICAL FORCE-STOP boundaries, real-time trace logging,
-#               automatic Agent cancellation on 95% breach, and Windows Job Guard.
+# COMPONENT:    FreeHand Test Suite (C99 ABI v6 Resource Guard & Token Estimator)
+# PURPOSE:      Verify C99 ABI v6 vs Python parity across all 4 RAM tiers and
+#               5 GPU VRAM tiers (8 GB DDR3 / 4 GB VRAM / CPU-only up to 64 GB
+#               DDR5 / 24-128 GB VRAM), combined WDDM freeze detection, 3-tick
+#               sustained debounce, real-time trace logging, and C99 BPE-aware
+#               UTF-8/code/base64 token estimation.
 # STANDARD:     FreeHand Offline Test Policy (Zero real API calls; no credentials)
 # =============================================================================
 
@@ -14,87 +16,118 @@ from pathlib import Path
 from freehand.runtime import agent as runtime_agent
 from freehand.runtime import native_core, resource_guard
 
+GIB = 1024 * 1024 * 1024
 
-def test_c99_abi_v5_resource_guard_parity_85_warn_and_95_critical():
-    assert native_core.native_abi_version() in (0, 5)
-    native_core.reset_resource_guard_native()
 
-    cases = [
-        # (ram_u, ram_t, vram_u, vram_t, expected_verdict, expected_trigger)
-        (8_000, 16_000, 4_000, 8_000, "ok", None),
-        (13_600, 16_000, 4_000, 8_000, "warn", "RAM_WARN"),
-        (8_000, 16_000, 6_800, 8_000, "warn", "VRAM_WARN"),
-        (15_200, 16_000, 4_000, 8_000, "critical_stop", "RAM_CRITICAL"),
-        (8_000, 16_000, 7_600, 8_000, "critical_stop", "VRAM_CRITICAL"),
+def test_c99_abi_v6_hardware_adaptive_auto_calibration_across_all_tiers():
+    assert native_core.native_abi_version() in (0, 6)
+
+    # (ram_gb, vram_gb, exp_ram_w, exp_ram_c, exp_vram_w, exp_vram_c, exp_deb)
+    tier_matrix = [
+        (8, 0, 78.0, 90.0, 0.0, 0.0, 2),      # 8 GB DDR3 CPU-only laptop
+        (8, 4, 78.0, 90.0, 85.0, 97.0, 2),    # 8 GB DDR3 + 4 GB entry GPU
+        (16, 8, 85.0, 95.0, 90.0, 99.0, 3),   # 16 GB + 8 GB mid GPU (e.g. RTX 3060 Ti)
+        (32, 16, 88.0, 96.0, 92.0, 99.0, 3),  # 32 GB + 16 GB pro GPU
+        (64, 24, 90.0, 97.0, 92.0, 99.0, 3),  # 64 GB DDR5 + 24 GB GPU
+        (128, 64, 90.0, 97.0, 94.0, 99.5, 4), # 128 GB DDR5 + multi-GPU / Spark
     ]
-    for ram_u, ram_t, vram_u, vram_t, exp_verdict, exp_trig in cases:
-        res = resource_guard.evaluate_resource_guard(
-            ram_used_bytes=ram_u,
-            ram_total_bytes=ram_t,
-            vram_used_bytes=vram_u,
-            vram_total_bytes=vram_t,
-            warn_pct=85.0,
-            critical_pct=95.0,
+    for ram_gb, vram_gb, exp_rw, exp_rc, exp_vw, exp_vc, exp_deb in tier_matrix:
+        resource_guard.reset_resource_guard()
+        kwargs = dict(
+            ram_used_bytes=int(ram_gb * GIB * 0.50),
+            ram_total_bytes=ram_gb * GIB,
+            vram_used_bytes=int(vram_gb * GIB * 0.50) if vram_gb else 0,
+            vram_total_bytes=vram_gb * GIB,
         )
-        py_res = resource_guard.evaluate_resource_guard_py(
-            ram_used_bytes=ram_u,
-            ram_total_bytes=ram_t,
-            vram_used_bytes=vram_u,
-            vram_total_bytes=vram_t,
-            warn_pct=85.0,
-            critical_pct=95.0,
-        )
-        assert res["verdict"] == exp_verdict
-        assert res["verdict"] == py_res["verdict"]
-        assert res["ram_pct"] == py_res["ram_pct"]
-        assert res["vram_pct"] == py_res["vram_pct"]
+        res = resource_guard.evaluate_resource_guard(**kwargs)
+        resource_guard.reset_resource_guard()
+        py_res = resource_guard.evaluate_resource_guard_py(**kwargs)
+        assert res["verdict"] == "ok" == py_res["verdict"]
+        assert res["eff_ram_warn_pct"] == exp_rw == py_res["eff_ram_warn_pct"]
+        assert res["eff_ram_critical_pct"] == exp_rc == py_res["eff_ram_critical_pct"]
+        assert res["eff_vram_warn_pct"] == exp_vw == py_res["eff_vram_warn_pct"]
+        assert res["eff_vram_critical_pct"] == exp_vc == py_res["eff_vram_critical_pct"]
+        assert res["eff_debounce_ticks"] == exp_deb == py_res["eff_debounce_ticks"]
         assert res["bss_canaries_ok"] is True
-        if exp_trig:
-            assert exp_trig in res["triggers"]
 
 
-def test_resource_watchdog_realtime_trace_warn_and_95_force_stop(tmp_path: Path):
-    ag = runtime_agent.Agent(tmp_path / "sess_rg")
-    events: list[dict] = []
+def test_preallocated_vram_warns_only_and_combined_wddm_debounces_3_ticks(tmp_path: Path):
+    """97.4% pre-allocated VRAM with 68% RAM must WARN only; combined 97.4% VRAM + 86% RAM stops after 3 ticks."""
+    ag = runtime_agent.Agent(tmp_path / "sess_rg_v6")
     stops: list[str] = []
+    events: list[dict] = []
+    resource_guard.reset_resource_guard()
+
     samples = iter([
-        (8_000_000_000, 16_000_000_000, 4_000_000_000, 8_000_000_000),   # 50% OK
-        (14_000_000_000, 16_000_000_000, 5_000_000_000, 8_000_000_000),  # 87.5% WARN
-        (8_000_000_000, 16_000_000_000, 7_700_000_000, 8_000_000_000),   # 96.2% VRAM CRITICAL -> FORCE STOP
+        # Tick 1: Healthy 16 GB RAM (68%) + pre-allocated 8 GB VRAM (97.4%) -> WARN only (no false stop!)
+        (int(16 * GIB * 0.68), 16 * GIB, int(8 * GIB * 0.974), 8 * GIB, int(20 * GIB * 0.60), 20 * GIB),
+        # Tick 2: Combined WDDM critical (86% RAM + 97.4% VRAM) tick 1/3 -> debouncing WARN
+        (int(16 * GIB * 0.86), 16 * GIB, int(8 * GIB * 0.974), 8 * GIB, int(20 * GIB * 0.70), 20 * GIB),
+        # Tick 3: Combined WDDM critical tick 2/3 -> debouncing WARN
+        (int(16 * GIB * 0.86), 16 * GIB, int(8 * GIB * 0.974), 8 * GIB, int(20 * GIB * 0.70), 20 * GIB),
+        # Tick 4: Combined WDDM critical tick 3/3 -> CRITICAL FORCE STOP!
+        (int(16 * GIB * 0.86), 16 * GIB, int(8 * GIB * 0.974), 8 * GIB, int(20 * GIB * 0.70), 20 * GIB),
     ])
     wd = resource_guard.ResourceWatchdog(
         ag.log_dir,
         on_log=ag.log_event,
         on_event=lambda rep: events.append(rep),
         on_force_stop=lambda reason: (stops.append(reason), ag._force_stop_resource(reason)),
-        warn_pct=85.0,
-        critical_pct=95.0,
         sample_fn=lambda: next(samples),
     )
+
     r1 = wd.sample_once()
-    assert r1["verdict"] == "ok"
+    assert r1["verdict"] == "warn"
+    assert "VRAM_WARN" in r1["triggers"]
     assert not stops
 
     r2 = wd.sample_once()
     assert r2["verdict"] == "warn"
-    assert len(events) == 1
+    assert "DEBOUNCING" in r2["triggers"]
+    assert r2["consecutive_critical_ticks"] == 1
     assert not stops
 
     r3 = wd.sample_once()
-    assert r3["verdict"] == "critical_stop"
+    assert r3["verdict"] == "warn"
+    assert r3["consecutive_critical_ticks"] == 2
+    assert not stops
+
+    r4 = wd.sample_once()
+    assert r4["verdict"] == "critical_stop"
+    assert "COMBINED_WDDM_CRITICAL" in r4["triggers"]
     assert len(stops) == 1
-    assert "95%" in stops[0]
     assert ag._cancel.is_set() is True
-    assert ag._resource_stop_reason == stops[0]
 
-    # Verify dedicated real-time trace file AND structured events.jsonl both recorded cleanly.
     trace = resource_guard.read_resource_trace(ag.log_dir)
-    assert len(trace) == 3
-    assert [t["verdict"] for t in trace] == ["ok", "warn", "critical_stop"]
-    assert (ag.log_dir / "events.jsonl").is_file()
+    assert len(trace) == 4
+    assert [t["verdict"] for t in trace] == ["warn", "warn", "warn", "critical_stop"]
 
 
-def test_probe_system_memory_returns_positive_ram():
-    used, total = resource_guard.probe_system_memory()
-    assert total > 0
-    assert 0 < used <= total
+def test_c99_abi_v6_token_estimator_parity_and_base64_immunity():
+    samples = [
+        "",
+        "Hello world, this is a simple English sentence.",
+        "def calculate_stats(datasets: list[list[int]]) -> dict[str, float]: return {'avg': sum(x)/len(x)}",
+        "中文测试文本与日本語テスト",
+        "data:image/png;base64," + ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=" * 12),
+    ]
+    for text in samples:
+        py_res = native_core.estimate_tokens_py(text)
+        c_res = native_core.estimate_tokens_native(text)
+        if c_res is not None:
+            assert c_res["estimated_tokens"] == py_res["estimated_tokens"]
+            assert c_res["ascii_word_tokens"] == py_res["ascii_word_tokens"]
+            assert c_res["code_symbol_tokens"] == py_res["code_symbol_tokens"]
+            assert c_res["cjk_multibyte_tokens"] == py_res["cjk_multibyte_tokens"]
+            assert c_res["base64_skipped_bytes"] == py_res["base64_skipped_bytes"]
+            assert c_res["bss_canaries_ok"] is True
+    # Base64 image payload must NOT inflate to thousands of text tokens.
+    b64_est = native_core.estimate_tokens(samples[-1])
+    assert 85 <= b64_est <= 115
+
+
+def test_probe_system_memory_full_returns_ram_and_commit():
+    r_u, r_t, c_u, c_t = resource_guard.probe_system_memory_full()
+    assert r_t > 0
+    assert 0 < r_u <= r_t
+    assert c_t >= 0 and c_u >= 0

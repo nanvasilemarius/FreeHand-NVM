@@ -585,7 +585,8 @@ uint32_t freehand_abi_vctx_health_status(
     *record_bytes_out = (uint32_t)FREEHAND_VCTX_RECORD_BYTES;
     *bss_canaries_ok_out = (freehand_vctx_path_scratchpad_healthy()
         && freehand_stream_guard_canaries_healthy()
-        && freehand_resource_guard_canaries_healthy()) ? 1u : 0u;
+        && freehand_resource_guard_canaries_healthy()
+        && freehand_token_estimator_canaries_healthy()) ? 1u : 0u;
     *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
     return (uint32_t)FREEHAND_VCTX_OK;
 }
@@ -639,4 +640,17 @@ uint32_t freehand_abi_evaluate_resource_guard(
 void freehand_abi_reset_resource_guard(void)
 {
     freehand_reset_resource_guard();
+}
+
+uint32_t freehand_abi_estimate_tokens(
+    const uint8_t *utf8_bytes,
+    size_t byte_length,
+    freehand_token_stats_t *stats_out,
+    size_t stats_struct_size
+)
+{
+    if ((stats_out == NULL) || (stats_struct_size != sizeof(freehand_token_stats_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_estimate_tokens(utf8_bytes, byte_length, stats_out);
 }

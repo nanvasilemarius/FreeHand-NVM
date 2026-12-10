@@ -1,11 +1,12 @@
 # =============================================================================
 # FILE:         resource_guard.py
-# COMPONENT:    FreeHand Runtime — Real-Time System Resource Guard & Watchdog
-# PURPOSE:      Enforce deterministic 85% WARNING and 95% CRITICAL FORCE-STOP
-#               boundaries across system RAM and GPU VRAM via C99 ABI v5
-#               (freehand_resource_guard.c), apply Windows Job Object resource
-#               limits to spawned bash children, detect local llama-server /
-#               Unsloth reloads, and write real-time rotated trace logs.
+# COMPONENT:    FreeHand Runtime — Hardware-Adaptive System Resource Guard
+# PURPOSE:      Auto-calibrate independent RAM, GPU VRAM, Pagefile/Commit,
+#               combined WDDM paging freeze, and multi-tick debounce boundaries
+#               across every hardware tier (8 GB DDR3 / 4 GB VRAM / CPU-only up
+#               to 64-128 GB+ DDR5 / Multi-GPU) via C99 ABI v6, enforce Windows
+#               Job Object child limits, detect local llama-server / Unsloth
+#               reloads, and record real-time rotated trace logs.
 # STANDARD:     Python 3.9+ stdlib-only | Standalone container-mode compatible
 # VERIFIED_BY:  tests/test_resource_guard.py
 # =============================================================================
@@ -30,22 +31,40 @@ try:
 except ImportError:
     import native_core  # noqa: E402
 
-WARN_DEFAULT_PCT = 85.0
-CRITICAL_DEFAULT_PCT = 95.0
+WARN_DEFAULT_PCT = 0.0
+CRITICAL_DEFAULT_PCT = 0.0
 MAX_RESOURCE_TRACE_BYTES = 5 * 1024 * 1024
+_GIB = 1024 * 1024 * 1024
 
 FLAG_RAM_WARN = 1
 FLAG_RAM_CRITICAL = 2
 FLAG_VRAM_WARN = 4
 FLAG_VRAM_CRITICAL = 8
 FLAG_CANARY_FAULT = 16
+FLAG_COMBINED_CRIT = 32
+FLAG_COMMIT_CRIT = 64
+FLAG_DEBOUNCING = 128
 
 _VRAM_LOCK = threading.Lock()
 _VRAM_CACHE: tuple[float, int, int] = (0.0, 0, 0)
+_PY_DEBOUNCE_LOCK = threading.Lock()
+_PY_CONSEC_CRIT = 0
+_PY_SAMPLES = 0
+_PY_WARNINGS = 0
+
+
+def reset_resource_guard() -> None:
+    """Reset both C99 ABI v6 and pure-Python fallback debounce counters."""
+    global _PY_CONSEC_CRIT, _PY_SAMPLES, _PY_WARNINGS
+    native_core.reset_resource_guard_native()
+    with _PY_DEBOUNCE_LOCK:
+        _PY_CONSEC_CRIT = 0
+        _PY_SAMPLES = 0
+        _PY_WARNINGS = 0
 
 
 def decode_trigger_flags(flags: int) -> list[str]:
-    """Decode C99 resource trigger bitmask into human-readable domain names."""
+    """Decode C99 ABI v6 resource trigger bitmask into human-readable domain names."""
     labels: list[str] = []
     if flags & FLAG_RAM_CRITICAL:
         labels.append("RAM_CRITICAL")
@@ -55,9 +74,24 @@ def decode_trigger_flags(flags: int) -> list[str]:
         labels.append("VRAM_CRITICAL")
     elif flags & FLAG_VRAM_WARN:
         labels.append("VRAM_WARN")
+    if flags & FLAG_COMBINED_CRIT:
+        labels.append("COMBINED_WDDM_CRITICAL")
+    if flags & FLAG_COMMIT_CRIT:
+        labels.append("COMMIT_CRITICAL")
+    if flags & FLAG_DEBOUNCING:
+        labels.append("DEBOUNCING")
     if flags & FLAG_CANARY_FAULT:
         labels.append("CANARY_FAULT")
     return labels
+
+
+def format_hardware_profile(ram_total_bytes: int, vram_total_bytes: int) -> str:
+    """Build a concise human-readable hardware profile tag for UI and logs."""
+    ram_gb = max(1, int(round(max(0, ram_total_bytes) / float(_GIB)))) if ram_total_bytes > 0 else 0
+    vram_gb = max(1, int(round(max(0, vram_total_bytes) / float(_GIB)))) if vram_total_bytes > 0 else 0
+    ram_part = f"{ram_gb} GB RAM" if ram_gb else "RAM ?"
+    vram_part = f"{vram_gb} GB VRAM" if vram_gb else "CPU-only"
+    return f"{ram_part} / {vram_part}"
 
 
 def _pct_tenths(used: int, total: int) -> int:
@@ -68,49 +102,145 @@ def _pct_tenths(used: int, total: int) -> int:
     return min(1000, (used * 1000) // total)
 
 
+def _clamp_int(val: int, lo: int, hi: int) -> int:
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _resolve_profile_py(
+    ram_total_bytes: int,
+    vram_total_bytes: int,
+    ram_warn_pct: float,
+    ram_critical_pct: float,
+    vram_warn_pct: float,
+    vram_critical_pct: float,
+    debounce_ticks: int,
+) -> dict[str, int]:
+    if 0 < ram_total_bytes <= 8 * _GIB:
+        ram_tier, ram_w, ram_c, com_c = 0, 780, 900, 920
+    elif ram_total_bytes <= 16 * _GIB:
+        ram_tier, ram_w, ram_c, com_c = 1, 850, 950, 950
+    elif ram_total_bytes <= 32 * _GIB:
+        ram_tier, ram_w, ram_c, com_c = 2, 880, 960, 960
+    else:
+        ram_tier, ram_w, ram_c, com_c = 3, 900, 970, 970
+
+    if vram_total_bytes <= 0:
+        vram_tier, vram_w, vram_c, comb_v, deb = 0, 0, 0, 0, 2
+    elif vram_total_bytes <= 6 * _GIB:
+        vram_tier, vram_w, vram_c, comb_v, deb = 1, 850, 970, 920, 2
+    elif vram_total_bytes <= 12 * _GIB:
+        vram_tier, vram_w, vram_c, comb_v, deb = 2, 900, 990, 950, 3
+    elif vram_total_bytes <= 24 * _GIB:
+        vram_tier, vram_w, vram_c, comb_v, deb = 3, 920, 990, 960, 3
+    else:
+        vram_tier, vram_w, vram_c, comb_v, deb = 4, 940, 995, 970, 4
+
+    if ram_warn_pct > 0:
+        ram_w = _clamp_int(int(round(ram_warn_pct * 10.0)), 500, 960)
+    if ram_critical_pct > 0:
+        ram_c = _clamp_int(int(round(ram_critical_pct * 10.0)), ram_w + 10, 995)
+    if vram_total_bytes > 0 and vram_warn_pct > 0:
+        vram_w = _clamp_int(int(round(vram_warn_pct * 10.0)), 500, 960)
+    if vram_total_bytes > 0 and vram_critical_pct > 0:
+        vram_c = _clamp_int(int(round(vram_critical_pct * 10.0)), vram_w + 10, 995)
+    if debounce_ticks > 0:
+        deb = _clamp_int(int(debounce_ticks), 1, 15)
+
+    return {
+        "ram_w": ram_w, "ram_c": ram_c, "com_c": com_c,
+        "vram_w": vram_w, "vram_c": vram_c, "comb_v": comb_v,
+        "deb": deb, "tier_id": (ram_tier << 4) | vram_tier,
+    }
+
+
 def evaluate_resource_guard_py(
     *,
     ram_used_bytes: int,
     ram_total_bytes: int,
     vram_used_bytes: int = 0,
     vram_total_bytes: int = 0,
-    warn_pct: float = WARN_DEFAULT_PCT,
-    critical_pct: float = CRITICAL_DEFAULT_PCT,
+    commit_used_bytes: int = 0,
+    commit_total_bytes: int = 0,
+    ram_warn_pct: float = 0.0,
+    ram_critical_pct: float = 0.0,
+    vram_warn_pct: float = 0.0,
+    vram_critical_pct: float = 0.0,
+    debounce_ticks: int = 0,
 ) -> dict[str, Any]:
-    """Pure-Python deterministic fallback matching C99 freehand_evaluate_resource_guard()."""
-    warn_t = int(round(float(warn_pct) * 10.0)) if warn_pct else 850
-    crit_t = int(round(float(critical_pct) * 10.0)) if critical_pct else 950
-    warn_t = max(500, min(940, warn_t))
-    crit_t = max(warn_t + 10, min(995, crit_t))
+    """Pure-Python deterministic fallback matching C99 ABI v6 freehand_evaluate_resource_guard()."""
+    global _PY_CONSEC_CRIT, _PY_SAMPLES, _PY_WARNINGS
+    prof = _resolve_profile_py(
+        max(0, int(ram_total_bytes)), max(0, int(vram_total_bytes)),
+        float(ram_warn_pct or 0.0), float(ram_critical_pct or 0.0),
+        float(vram_warn_pct or 0.0), float(vram_critical_pct or 0.0),
+        int(debounce_ticks or 0),
+    )
     ram_t = _pct_tenths(max(0, int(ram_used_bytes)), max(0, int(ram_total_bytes)))
     vram_t = _pct_tenths(max(0, int(vram_used_bytes)), max(0, int(vram_total_bytes)))
-    peak_t = max(ram_t, vram_t)
+    com_t = _pct_tenths(max(0, int(commit_used_bytes)), max(0, int(commit_total_bytes)))
+    has_vram = int(vram_total_bytes) > 0
     flags = 0
-    if ram_t >= crit_t:
+    raw_crit = False
+    any_warn = False
+
+    if ram_t >= prof["ram_c"]:
         flags |= FLAG_RAM_CRITICAL
-    elif ram_t >= warn_t:
+        raw_crit = True
+    elif ram_t >= prof["ram_w"]:
         flags |= FLAG_RAM_WARN
-    if vram_t >= crit_t:
-        flags |= FLAG_VRAM_CRITICAL
-    elif vram_t >= warn_t:
-        flags |= FLAG_VRAM_WARN
-    if peak_t >= crit_t:
-        verdict_code, verdict = 2, "critical_stop"
-    elif peak_t >= warn_t:
-        verdict_code, verdict = 1, "warn"
-    else:
-        verdict_code, verdict = 0, "ok"
+        any_warn = True
+    if has_vram:
+        if vram_t >= prof["vram_c"]:
+            flags |= FLAG_VRAM_CRITICAL
+            raw_crit = True
+        elif vram_t >= prof["vram_w"]:
+            flags |= FLAG_VRAM_WARN
+            any_warn = True
+        if vram_t >= prof["comb_v"] and ram_t >= prof["ram_w"]:
+            flags |= FLAG_COMBINED_CRIT
+            raw_crit = True
+    if com_t >= prof["com_c"] and ram_t >= prof["ram_w"]:
+        flags |= FLAG_COMMIT_CRIT
+        raw_crit = True
+
+    with _PY_DEBOUNCE_LOCK:
+        _PY_SAMPLES += 1
+        if raw_crit:
+            _PY_WARNINGS += 1
+            _PY_CONSEC_CRIT += 1
+            if _PY_CONSEC_CRIT >= prof["deb"]:
+                verdict_code, verdict = 2, "critical_stop"
+            else:
+                verdict_code, verdict = 1, "warn"
+                flags |= FLAG_DEBOUNCING
+        else:
+            _PY_CONSEC_CRIT = 0
+            if any_warn:
+                _PY_WARNINGS += 1
+                verdict_code, verdict = 1, "warn"
+            else:
+                verdict_code, verdict = 0, "ok"
+        c_ticks, t_samp, t_warn = _PY_CONSEC_CRIT, _PY_SAMPLES, _PY_WARNINGS
+
     return {
         "verdict_code": verdict_code,
         "verdict": verdict,
         "trigger_flags": flags,
         "ram_pct": round(ram_t / 10.0, 1),
         "vram_pct": round(vram_t / 10.0, 1),
-        "peak_pct": round(peak_t / 10.0, 1),
+        "commit_pct": round(com_t / 10.0, 1),
+        "peak_pct": round(max(ram_t, vram_t) / 10.0, 1),
         "bss_canaries_ok": True,
-        "consecutive_critical_ticks": 1 if verdict_code == 2 else 0,
-        "total_samples": 1,
-        "total_warnings": 1 if verdict_code >= 1 else 0,
+        "consecutive_critical_ticks": c_ticks,
+        "eff_ram_warn_pct": round(prof["ram_w"] / 10.0, 1),
+        "eff_ram_critical_pct": round(prof["ram_c"] / 10.0, 1),
+        "eff_vram_warn_pct": round(prof["vram_w"] / 10.0, 1),
+        "eff_vram_critical_pct": round(prof["vram_c"] / 10.0, 1),
+        "eff_debounce_ticks": prof["deb"],
+        "hardware_tier_id": prof["tier_id"],
+        "raw_critical_active": raw_crit,
+        "total_samples": t_samp,
+        "total_warnings": t_warn,
         "engine": "python-fallback",
     }
 
@@ -121,40 +251,62 @@ def evaluate_resource_guard(
     ram_total_bytes: int,
     vram_used_bytes: int = 0,
     vram_total_bytes: int = 0,
+    commit_used_bytes: int = 0,
+    commit_total_bytes: int = 0,
     cpu_percent: float = 0.0,
-    warn_pct: float = WARN_DEFAULT_PCT,
-    critical_pct: float = CRITICAL_DEFAULT_PCT,
+    ram_warn_pct: float = 0.0,
+    ram_critical_pct: float = 0.0,
+    vram_warn_pct: float = 0.0,
+    vram_critical_pct: float = 0.0,
+    debounce_ticks: int = 0,
+    warn_pct: float = 0.0,
+    critical_pct: float = 0.0,
 ) -> dict[str, Any]:
-    """Evaluate RAM + GPU VRAM pressure via C99 ABI v5 when loaded, else pure-Python fallback."""
+    """Evaluate RAM, Commit, and GPU VRAM via C99 ABI v6 hardware-adaptive engine (or Python fallback)."""
+    eff_ram_w = float(ram_warn_pct or warn_pct or 0.0)
+    eff_ram_c = float(ram_critical_pct or critical_pct or 0.0)
     native_res = native_core.evaluate_resource_guard_native(
         ram_used_bytes=ram_used_bytes,
         ram_total_bytes=ram_total_bytes,
         vram_used_bytes=vram_used_bytes,
         vram_total_bytes=vram_total_bytes,
+        commit_used_bytes=commit_used_bytes,
+        commit_total_bytes=commit_total_bytes,
         cpu_percent=cpu_percent,
-        warn_pct=warn_pct,
-        critical_pct=critical_pct,
+        ram_warn_pct=eff_ram_w,
+        ram_critical_pct=eff_ram_c,
+        vram_warn_pct=vram_warn_pct,
+        vram_critical_pct=vram_critical_pct,
+        debounce_ticks=debounce_ticks,
     )
     res = native_res if native_res is not None else evaluate_resource_guard_py(
         ram_used_bytes=ram_used_bytes,
         ram_total_bytes=ram_total_bytes,
         vram_used_bytes=vram_used_bytes,
         vram_total_bytes=vram_total_bytes,
-        warn_pct=warn_pct,
-        critical_pct=critical_pct,
+        commit_used_bytes=commit_used_bytes,
+        commit_total_bytes=commit_total_bytes,
+        ram_warn_pct=eff_ram_w,
+        ram_critical_pct=eff_ram_c,
+        vram_warn_pct=vram_warn_pct,
+        vram_critical_pct=vram_critical_pct,
+        debounce_ticks=debounce_ticks,
     )
     res["triggers"] = decode_trigger_flags(int(res.get("trigger_flags") or 0))
     res["ram_used_mb"] = round(max(0, int(ram_used_bytes)) / (1024.0 * 1024.0), 1)
     res["ram_total_mb"] = round(max(0, int(ram_total_bytes)) / (1024.0 * 1024.0), 1)
     res["vram_used_mb"] = round(max(0, int(vram_used_bytes)) / (1024.0 * 1024.0), 1)
     res["vram_total_mb"] = round(max(0, int(vram_total_bytes)) / (1024.0 * 1024.0), 1)
-    res["warn_pct"] = float(warn_pct or WARN_DEFAULT_PCT)
-    res["critical_pct"] = float(critical_pct or CRITICAL_DEFAULT_PCT)
+    res["commit_used_mb"] = round(max(0, int(commit_used_bytes)) / (1024.0 * 1024.0), 1)
+    res["commit_total_mb"] = round(max(0, int(commit_total_bytes)) / (1024.0 * 1024.0), 1)
+    res["hardware_profile"] = format_hardware_profile(ram_total_bytes, vram_total_bytes)
+    res["warn_pct"] = float(res.get("eff_ram_warn_pct") or 85.0)
+    res["critical_pct"] = float(res.get("eff_ram_critical_pct") or 95.0)
     return res
 
 
-def probe_system_memory() -> tuple[int, int]:
-    """Read live OS physical RAM (used_bytes, total_bytes) with zero third-party dependencies."""
+def probe_system_memory_full() -> tuple[int, int, int, int]:
+    """Read live OS RAM + Pagefile/Commit Charge (ram_used, ram_total, commit_used, commit_total)."""
     if os.name == "nt":
         class _MEMORYSTATUSEX(ctypes.Structure):
             _fields_ = [
@@ -172,11 +324,13 @@ def probe_system_memory() -> tuple[int, int]:
             stat = _MEMORYSTATUSEX()
             stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
-                total = int(stat.ullTotalPhys)
-                used = max(0, total - int(stat.ullAvailPhys))
-                return used, total
+                r_tot = int(stat.ullTotalPhys)
+                r_used = max(0, r_tot - int(stat.ullAvailPhys))
+                c_tot = int(stat.ullTotalPageFile)
+                c_used = max(0, c_tot - int(stat.ullAvailPageFile))
+                return r_used, r_tot, c_used, c_tot
         except Exception:  # noqa: BLE001
-            return 0, 0
+            return 0, 0, 0, 0
     meminfo = Path("/proc/meminfo")
     if meminfo.is_file():
         try:
@@ -187,13 +341,21 @@ def probe_system_memory() -> tuple[int, int]:
                     num = parts[1].strip().split()[0]
                     if num.isdigit():
                         vals[parts[0].strip()] = int(num) * 1024
-            total = vals.get("MemTotal", 0)
-            avail = vals.get("MemAvailable", vals.get("MemFree", 0))
-            if total > 0:
-                return max(0, total - avail), total
+            r_tot = vals.get("MemTotal", 0)
+            r_avail = vals.get("MemAvailable", vals.get("MemFree", 0))
+            c_tot = vals.get("CommitLimit", 0)
+            c_used = vals.get("Committed_AS", 0)
+            if r_tot > 0:
+                return max(0, r_tot - r_avail), r_tot, c_used, c_tot
         except OSError:
-            return 0, 0
-    return 0, 0
+            return 0, 0, 0, 0
+    return 0, 0, 0, 0
+
+
+def probe_system_memory() -> tuple[int, int]:
+    """Read live OS physical RAM (used_bytes, total_bytes)."""
+    r_used, r_tot, _, _ = probe_system_memory_full()
+    return r_used, r_tot
 
 
 def probe_gpu_vram(min_interval_s: float = 2.0) -> tuple[int, int]:
@@ -224,10 +386,8 @@ def probe_gpu_vram(min_interval_s: float = 2.0) -> tuple[int, int]:
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) >= 2:
                     try:
-                        u_mib = float(parts[0])
-                        t_mib = float(parts[1])
-                        used_b += int(u_mib * 1024 * 1024)
-                        total_b += int(t_mib * 1024 * 1024)
+                        used_b += int(float(parts[0]) * 1024 * 1024)
+                        total_b += int(float(parts[1]) * 1024 * 1024)
                     except ValueError:
                         continue
         with _VRAM_LOCK:
@@ -240,11 +400,7 @@ def probe_gpu_vram(min_interval_s: float = 2.0) -> tuple[int, int]:
 
 
 def probe_local_server_cache_cold(api_base: str) -> bool | None:
-    """Detect if a local llama.cpp / Unsloth server was reloaded and has an empty KV cache.
-
-    Returns True when all active slots report n_past == 0 (cache is cold), False when any slot
-    holds cached prompt tokens, or None if the endpoint is remote or does not expose /slots.
-    """
+    """Detect if a local llama.cpp / Unsloth server was reloaded and has an empty KV cache."""
     if not api_base:
         return None
     parsed = urllib.parse.urlparse(str(api_base))
@@ -319,16 +475,13 @@ class WindowsJobGuard:
                 ]
 
             info = _EXT_LIMIT()
-            # JOB_OBJECT_LIMIT_PRIORITY_CLASS (0x20) | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000)
-            flags = 0x00000020 | 0x00002000
+            flags = 0x00000020 | 0x00002000  # PRIORITY_CLASS | KILL_ON_JOB_CLOSE
             info.BasicLimitInformation.PriorityClass = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
             if self.max_ram_mb >= 256:
                 flags |= 0x00000200  # JOB_OBJECT_LIMIT_JOB_MEMORY
                 info.JobMemoryLimit = self.max_ram_mb * 1024 * 1024
             info.BasicLimitInformation.LimitFlags = flags
-            # JobObjectExtendedLimitInformation = 9
             k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
-            # PROCESS_SET_QUOTA (0x100) | PROCESS_TERMINATE (0x1)
             proc_h = k32.OpenProcess(0x0101, False, self.pid)
             if proc_h:
                 try:
@@ -354,7 +507,7 @@ class WindowsJobGuard:
 
 
 class ResourceWatchdog:
-    """Real-time turn watchdog enforcing 85% WARN and 95% CRITICAL FORCE-STOP via C99 ABI v5."""
+    """Real-time turn watchdog enforcing hardware-adaptive RAM/VRAM/Commit limits via C99 ABI v6."""
 
     def __init__(
         self,
@@ -363,18 +516,26 @@ class ResourceWatchdog:
         on_log: Callable[..., Any] | None = None,
         on_event: Callable[[dict[str, Any]], Any] | None = None,
         on_force_stop: Callable[[str], Any] | None = None,
-        warn_pct: float = WARN_DEFAULT_PCT,
-        critical_pct: float = CRITICAL_DEFAULT_PCT,
+        ram_warn_pct: float = 0.0,
+        ram_critical_pct: float = 0.0,
+        vram_warn_pct: float = 0.0,
+        vram_critical_pct: float = 0.0,
+        debounce_ticks: int = 0,
+        warn_pct: float = 0.0,
+        critical_pct: float = 0.0,
         interval_s: float = 1.0,
-        sample_fn: Callable[[], tuple[int, int, int, int]] | None = None,
+        sample_fn: Callable[[], tuple[int, ...]] | None = None,
     ) -> None:
         self.log_dir = Path(log_dir)
         self.trace_path = self.log_dir / "resource_trace.jsonl"
         self._on_log = on_log
         self._on_event = on_event
         self._on_force_stop = on_force_stop
-        self.warn_pct = float(warn_pct or WARN_DEFAULT_PCT)
-        self.critical_pct = float(critical_pct or CRITICAL_DEFAULT_PCT)
+        self.ram_warn_pct = float(ram_warn_pct or warn_pct or 0.0)
+        self.ram_critical_pct = float(ram_critical_pct or critical_pct or 0.0)
+        self.vram_warn_pct = float(vram_warn_pct or 0.0)
+        self.vram_critical_pct = float(vram_critical_pct or 0.0)
+        self.debounce_ticks = int(debounce_ticks or 0)
         self.interval_s = max(0.05, float(interval_s))
         self._sample_fn = sample_fn
         self._stop = threading.Event()
@@ -395,11 +556,14 @@ class ResourceWatchdog:
                 "verdict": report["verdict"],
                 "ram_pct": report["ram_pct"],
                 "vram_pct": report["vram_pct"],
+                "commit_pct": report.get("commit_pct", 0.0),
                 "peak_pct": report["peak_pct"],
-                "ram_used_mb": report["ram_used_mb"],
-                "ram_total_mb": report["ram_total_mb"],
-                "vram_used_mb": report["vram_used_mb"],
-                "vram_total_mb": report["vram_total_mb"],
+                "eff_ram_warn_pct": report.get("eff_ram_warn_pct"),
+                "eff_ram_critical_pct": report.get("eff_ram_critical_pct"),
+                "eff_vram_warn_pct": report.get("eff_vram_warn_pct"),
+                "eff_vram_critical_pct": report.get("eff_vram_critical_pct"),
+                "debounce": f"{report.get('consecutive_critical_ticks', 0)}/{report.get('eff_debounce_ticks', 3)}",
+                "profile": report.get("hardware_profile"),
                 "triggers": report["triggers"],
                 "canaries_ok": report["bss_canaries_ok"],
                 "engine": report["engine"],
@@ -410,49 +574,63 @@ class ResourceWatchdog:
             pass
 
     def sample_once(self) -> dict[str, Any]:
-        """Take one live RAM + GPU VRAM reading, evaluate in C99 ABI v5, log, and enforce bounds."""
+        """Take one live RAM + Commit + GPU VRAM sample, evaluate in C99 ABI v6, log, and enforce."""
         if self._sample_fn is not None:
-            ram_u, ram_t, vram_u, vram_t = self._sample_fn()
+            raw_s = self._sample_fn()
+            if len(raw_s) >= 6:
+                ram_u, ram_t, vram_u, vram_t, com_u, com_t = raw_s[:6]
+            else:
+                ram_u, ram_t, vram_u, vram_t = raw_s[:4]
+                com_u, com_t = 0, 0
         else:
-            ram_u, ram_t = probe_system_memory()
+            ram_u, ram_t, com_u, com_t = probe_system_memory_full()
             vram_u, vram_t = probe_gpu_vram()
         report = evaluate_resource_guard(
             ram_used_bytes=ram_u,
             ram_total_bytes=ram_t,
             vram_used_bytes=vram_u,
             vram_total_bytes=vram_t,
-            warn_pct=self.warn_pct,
-            critical_pct=self.critical_pct,
+            commit_used_bytes=com_u,
+            commit_total_bytes=com_t,
+            ram_warn_pct=self.ram_warn_pct,
+            ram_critical_pct=self.ram_critical_pct,
+            vram_warn_pct=self.vram_warn_pct,
+            vram_critical_pct=self.vram_critical_pct,
+            debounce_ticks=self.debounce_ticks,
         )
         self.last_report = report
         self._write_trace(report)
         verdict = report["verdict"]
         summary = (
             f"RAM {report['ram_pct']}% ({report['ram_used_mb']:.0f}/{report['ram_total_mb']:.0f} MB) | "
-            f"VRAM {report['vram_pct']}% ({report['vram_used_mb']:.0f}/{report['vram_total_mb']:.0f} MB)"
+            f"VRAM {report['vram_pct']}% ({report['vram_used_mb']:.0f}/{report['vram_total_mb']:.0f} MB) | "
+            f"Commit {report.get('commit_pct', 0.0)}% [{report['hardware_profile']}]"
         )
         if self._on_log is not None:
             self._on_log(
                 "TRACE", "resource", f"Resource sample: {summary}",
                 ram_pct=report["ram_pct"], vram_pct=report["vram_pct"],
-                peak_pct=report["peak_pct"], verdict=verdict, engine=report["engine"],
+                commit_pct=report.get("commit_pct", 0.0), verdict=verdict,
+                profile=report["hardware_profile"], engine=report["engine"],
             )
         if verdict == "warn":
             now_m = time.monotonic()
-            if (now_m - self._last_warn_ts) >= 5.0:
+            if (now_m - self._last_warn_ts) >= 5.0 or (int(report.get("trigger_flags") or 0) & FLAG_DEBOUNCING):
                 self._last_warn_ts = now_m
                 if self._on_log is not None:
                     self._on_log(
                         "WARN", "resource",
-                        f"Resource boundary warning (>={self.warn_pct:.0f}%): {summary}",
-                        triggers=",".join(report["triggers"]), peak_pct=report["peak_pct"],
+                        f"Resource boundary warning (RAM>={report['eff_ram_warn_pct']:.0f}% / "
+                        f"VRAM>={report['eff_vram_warn_pct']:.0f}%): {summary}",
+                        triggers=",".join(report["triggers"]),
+                        debounce=f"{report['consecutive_critical_ticks']}/{report['eff_debounce_ticks']}",
                     )
                 if self._on_event is not None:
                     self._on_event(report)
         elif verdict == "critical_stop":
             reason = (
-                f"CRITICAL resource guard (>={self.critical_pct:.0f}%): force-stopped turn to protect OS "
-                f"({summary}, triggers={','.join(report['triggers']) or 'THRESHOLD'})."
+                f"CRITICAL resource guard ({report['consecutive_critical_ticks']}/{report['eff_debounce_ticks']} ticks): "
+                f"force-stopped turn to protect OS ({summary}, triggers={','.join(report['triggers']) or 'THRESHOLD'})."
             )
             self.forced_stop_reason = reason
             if self._on_log is not None:
@@ -480,6 +658,7 @@ class ResourceWatchdog:
     def start(self) -> None:
         self._stop.clear()
         self.forced_stop_reason = None
+        reset_resource_guard()
         self._thread = threading.Thread(target=self._run, name="freehand-resource-guard", daemon=True)
         self._thread.start()
 
