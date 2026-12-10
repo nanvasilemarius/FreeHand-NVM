@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
@@ -265,11 +266,18 @@ def sync_connection(data: dict[str, Any]) -> None:
 
 def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]:
     """The reasoning efforts to offer for *model* (default: the config's) at the config's service: those the service
-    publishes, [] when it cannot be set, and every level but "none" when nothing is known (a gateway, say)."""
+    publishes, [] when it cannot be set, and every level but "none" when nothing is known (a gateway, say).
+    Compact binary-thinking local GGUF models (e.g., Nanbeige4.3-3B, <=8B GGUFs on loopback) offer native Off/On."""
     name = str(model if model is not None else config.get("model") or "")
     cached = modelmetadata.clean_efforts(models_cache().get("efforts"))
     found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], config.get("api_base"), name)
-    return list(modelmetadata.DEFAULT_EFFORTS) if found is None else found
+    if found is not None:
+        return found
+    host = (urllib.parse.urlparse(str(config.get("api_base") or "")).hostname or "").lower()
+    slug = name.split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0].lower()
+    if host in ("localhost", "127.0.0.1", "::1") and providers._is_small_binary_thinking_slug(slug):
+        return ["none", "high"]
+    return list(modelmetadata.DEFAULT_EFFORTS)
 
 
 def fit_effort(effort: Any, efforts: list[str]) -> Any:

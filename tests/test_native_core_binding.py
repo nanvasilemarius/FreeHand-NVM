@@ -263,3 +263,28 @@ def test_controller_configure_and_smart_cold_reload(tmp_path: Path, monkeypatch:
     assert reload_result["saved_chars"] > 0
     assert "[archived on SSD:" in controller.agent.items[2]["output"]
     assert "postgres migration" in controller.agent.items[1]["output"]
+
+
+def test_local_small_model_binary_effort_mapping_and_ui_levels() -> None:
+    """Compact local GGUF models expose native Off/On and wire enable_thinking + chat_template_kwargs."""
+    from freehand.runtime import providers
+
+    off_fields = providers._chat_effort("none", "127.0.0.1", "nanbeige4.3-3b-gguf")
+    assert off_fields["enable_thinking"] is False
+    assert off_fields["chat_template_kwargs"] == {"enable_thinking": False}
+    assert off_fields["temperature"] <= 0.3
+
+    low_fields = providers._chat_effort("low", "127.0.0.1", "nanbeige4.3-3b-gguf")
+    assert low_fields["enable_thinking"] is False
+    assert low_fields["chat_template_kwargs"] == {"enable_thinking": False}
+
+    high_fields = providers._chat_effort("high", "127.0.0.1", "nanbeige4.3-3b-gguf")
+    assert high_fields["enable_thinking"] is True
+    assert high_fields["reasoning_effort"] == "high"
+    assert high_fields["chat_template_kwargs"]["enable_thinking"] is True
+
+    # Local compact GGUF offers native Off/On; frontier gateway model keeps 5-tier scale.
+    unsloth_cfg = {"api_base": "http://127.0.0.1:8888/v1", "model": "Nanbeige/Nanbeige4.3-3B-GGUF"}
+    assert session_module.model_efforts(unsloth_cfg) == ["none", "high"]
+    gateway_cfg = {"api_base": "http://127.0.0.1:4000/v1", "model": "kimi-k3.1-pro"}
+    assert session_module.model_efforts(gateway_cfg) == ["low", "medium", "high", "xhigh", "max"]

@@ -671,12 +671,72 @@ def _chat_sends_reasoning(setting: Any, host: str, slug: str, items: list[dict[s
     return interleaved or "openrouter.ai" in host, fill_empty
 
 
+_SMALL_MODEL_PARAM_RE = re.compile(r"(?:^|[-_.:/])([0-8](?:\.\d+)?b)(?:$|[-_.:/])")
+
+
+def _is_small_binary_thinking_slug(slug: str) -> bool:
+    """Return True for compact open-weight / GGUF reasoning models (<=8B or Nanbeige) prone to overthinking."""
+    lowered = slug.lower()
+    return ("nanbeige" in lowered) or bool(_SMALL_MODEL_PARAM_RE.search(lowered))
+
+
+def _local_chat_effort(effort_level: str, is_off: bool, slug: str) -> dict[str, Any]:
+    """Map FreeHand effort levels cleanly onto local loopback inference engines (Unsloth, llama.cpp, Ollama, vLLM).
+
+    Compact/binary-thinking models (e.g., Nanbeige4.3-3B, Qwen3-4B) map `none` and `low` directly to native
+    Non-Thinking mode (`enable_thinking=False`) with crisp coding temperature to prevent overthinking hallucinations,
+    while `medium`/`high`/`xhigh`/`max` enable native thinking with calibrated sampling. User `request_extra` overrides.
+    """
+    is_small = _is_small_binary_thinking_slug(slug)
+    if is_off or (effort_level == "low" and is_small):
+        return {
+            "enable_thinking": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "temperature": 0.25 if is_off else 0.3,
+            "top_p": 0.8,
+        }
+    if effort_level == "low":
+        return {
+            "enable_thinking": True,
+            "reasoning_effort": "low",
+            "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "low"},
+            "temperature": 0.4,
+            "top_p": 0.85,
+        }
+    if effort_level == "medium":
+        return {
+            "enable_thinking": True,
+            "reasoning_effort": "medium",
+            "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "medium"},
+            "temperature": 0.45 if is_small else 0.5,
+            "top_p": 0.8,
+        }
+    if effort_level == "high":
+        return {
+            "enable_thinking": True,
+            "reasoning_effort": "high",
+            "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "high"},
+            "temperature": 0.55 if is_small else 0.6,
+            "top_p": 0.85,
+        }
+    return {
+        "enable_thinking": True,
+        "reasoning_effort": effort_level,
+        "chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": effort_level},
+        "temperature": 0.6 if is_small else 0.7,
+        "top_p": 0.9,
+    }
+
+
 def _chat_effort(effort: Any, host: str, slug: str) -> dict[str, Any]:
     """Use the provider's field names without changing effort levels. `request_extra` overrides these fields."""
     if not effort:
         return {}
     eff = str(effort)
     off = eff in ("none", "off")
+    is_local_loopback = host in ("localhost", "127.0.0.1", "::1")
+    if is_local_loopback and ("gguf" in slug or _is_small_binary_thinking_slug(slug)):
+        return _local_chat_effort(eff, off, slug)
     if "openrouter.ai" in host:
         return {"reasoning": {"effort": "none" if off else eff}}
     if host.endswith(".mistral.ai") and slug.startswith("deepseek-v4"):
@@ -736,6 +796,8 @@ def _chat_effort(effort: Any, host: str, slug: str) -> dict[str, Any]:
         if off and "generativelanguage.googleapis.com" in host:
             return {}
         return {"reasoning_effort": eff}
+    if is_local_loopback:
+        return _local_chat_effort(eff, off, slug)
     return {}
 
 
