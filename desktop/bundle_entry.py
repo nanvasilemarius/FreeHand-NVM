@@ -22,6 +22,9 @@ def system_ca_file():
         if defaults.cafile or defaults.capath:
             return None
         candidates = LINUX_CA_FILES
+    elif sys.platform == "win32":
+        # Windows frozen Python trusts the OS root certificate store via ssl.create_default_context().
+        return None
     else:
         return None
     return next((path for path in candidates if os.path.isfile(path)), None)

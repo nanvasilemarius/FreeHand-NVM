@@ -1,0 +1,652 @@
+"""
+File:        src/freehand/runtime/native_core.py
+Created:     2026-12-10
+Modified:    2026-12-10
+License:     MIT (FreeHand contributors)
+
+Summary:
+  Zero-dependency Python 3.9+ ctypes binding to FreeHand's compiled pure ISO C99 shared
+  library (freehand_core.dll / libfreehand_core.so / libfreehand_core.dylib), with
+  transparent pure-Python fallback for minimal container environments.
+
+Why:
+  Executes FreeHand's MISRA-C:2023 / NASA Power of 10 audited C99 modules directly from
+  Python for context-budget + Context Rot scoring, prefix-cache economics, O(N) ANSI/CR
+  terminal output cleaning, offline FHCS SSD stack serialization, Smart Stack Selection,
+  and usage telemetry validation.
+
+Role:        runtime-native-abi-binding
+Invariants:  standard library only | Python 3.9+ syntax | ABI v1 handshake | struct_size checked
+Connects:    desktop/native/dist/freehand_core.dll -> this -> cache_stack.py, control.py, workbench.py
+Depends:
+  - ctypes, os, pathlib, sys: standard-library dynamic library loading and C-struct marshaling.
+Expected:    Loads freehand_core.dll when present (engine_name() == "c99-native") and returns
+             exact structured dicts matching the pure-Python container fallback bit-for-bit.
+Importance:  High — single source of truth connecting C99 performance/safety to Python runtime.
+VerifiedBy:  tests/test_native_core_binding.py
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+# Expected version returned by freehand_abi_version().
+EXPECTED_ABI_VERSION = 1
+# Maximum stack frames supported by the bounded C99 flat-stack array.
+MAXIMUM_OFFLINE_FRAMES = 256
+# Header byte size of the deterministic FHCS v1 offline binary stack file.
+OFFLINE_HEADER_BYTES = 24
+# Per-entry byte size of the deterministic FHCS v1 offline binary stack file.
+OFFLINE_ENTRY_BYTES = 40
+
+
+class _AbiContextInput(ctypes.Structure):
+    _fields_ = [
+        ("system_tokens", ctypes.c_uint64),
+        ("messages_tokens", ctypes.c_uint64),
+        ("tool_calls_tokens", ctypes.c_uint64),
+        ("tool_outputs_tokens", ctypes.c_uint64),
+        ("reasoning_tokens", ctypes.c_uint64),
+        ("window_tokens", ctypes.c_uint64),
+        ("reserve_tokens", ctypes.c_uint64),
+        ("effective_cap_percent", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiContextReport(ctypes.Structure):
+    _fields_ = [
+        ("total_used_tokens", ctypes.c_uint64),
+        ("usable_window_tokens", ctypes.c_uint64),
+        ("free_headroom_tokens", ctypes.c_uint64),
+        ("effective_window_tokens", ctypes.c_uint64),
+        ("used_percent_tenths", ctypes.c_uint32),
+        ("effective_used_percent_tenths", ctypes.c_uint32),
+        ("noise_ratio_tenths", ctypes.c_uint32),
+        ("rot_risk_level", ctypes.c_uint32),
+        ("is_near_limit", ctypes.c_uint32),
+        ("is_overflowing", ctypes.c_uint32),
+    ]
+
+
+class _AbiCacheInput(ctypes.Structure):
+    _fields_ = [
+        ("input_tokens", ctypes.c_uint64),
+        ("cached_read_tokens", ctypes.c_uint64),
+        ("cache_write_tokens", ctypes.c_uint64),
+        ("remaining_after_prune_tokens", ctypes.c_uint64),
+        ("pruned_tokens", ctypes.c_uint64),
+        ("input_rate_microdollars_per_million", ctypes.c_uint64),
+        ("cached_rate_microdollars_per_million", ctypes.c_uint64),
+        ("write_rate_microdollars_per_million", ctypes.c_uint64),
+        ("elapsed_seconds", ctypes.c_uint64),
+        ("ttl_seconds", ctypes.c_uint64),
+        ("matched_prefix_frames", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiCacheReport(ctypes.Structure):
+    _fields_ = [
+        ("ttl_remaining_seconds", ctypes.c_uint64),
+        ("saved_microdollars", ctypes.c_uint64),
+        ("prune_bust_microdollars", ctypes.c_uint64),
+        ("is_cache_hot", ctypes.c_uint32),
+        ("cache_hit_tenths", ctypes.c_uint32),
+        ("prune_breakeven_turns", ctypes.c_uint32),
+        ("is_prune_economical", ctypes.c_uint32),
+    ]
+
+
+class _AbiUsageSample(ctypes.Structure):
+    _fields_ = [
+        ("input_tokens", ctypes.c_uint64),
+        ("output_tokens", ctypes.c_uint64),
+        ("cost_microdollars", ctypes.c_uint64),
+        ("window_used_tenths", ctypes.c_uint32),
+        ("window_minutes", ctypes.c_uint32),
+    ]
+
+
+class _AbiOfflineStackEntry(ctypes.Structure):
+    _fields_ = [
+        ("frame_index", ctypes.c_uint32),
+        ("token_count", ctypes.c_uint32),
+        ("tier", ctypes.c_uint32),
+        ("is_masked", ctypes.c_uint32),
+        ("prefix_hash_lo", ctypes.c_uint64),
+        ("prefix_hash_hi", ctypes.c_uint64),
+        ("keyword_bloom_u64", ctypes.c_uint64),
+    ]
+
+
+class _AbiSmartSelectReport(ctypes.Structure):
+    _fields_ = [
+        ("selected_tokens", ctypes.c_uint64),
+        ("offloaded_tokens", ctypes.c_uint64),
+        ("selected_count", ctypes.c_uint32),
+        ("offloaded_count", ctypes.c_uint32),
+    ]
+
+
+def _candidate_library_paths() -> list[Path]:
+    """Return ordered filesystem paths where freehand_core shared library may reside."""
+    # Explicit environment override if provided by the launcher or test harness.
+    override_path = os.environ.get("FREEHAND_CORE_LIB")
+    # Platform-specific shared library filename.
+    if sys.platform == "win32":
+        library_name = "freehand_core.dll"
+    elif sys.platform == "darwin":
+        library_name = "libfreehand_core.dylib"
+    else:
+        library_name = "libfreehand_core.so"
+    # Repository root inferred from src/freehand/runtime/native_core.py.
+    module_directory = Path(__file__).resolve().parent
+    # Candidate paths ordered from explicit override to build outputs.
+    candidates: list[Path] = []
+    if override_path:
+        candidates.append(Path(override_path))
+    if len(module_directory.parents) >= 3:
+        repo_root = module_directory.parents[2]
+        candidates.append(repo_root / "desktop" / "native" / "dist" / library_name)
+        candidates.append(repo_root / "desktop" / "win" / "dist" / library_name)
+    candidates.append(module_directory / library_name)
+    candidates.append(Path(sys.executable).resolve().parent / library_name)
+    return candidates
+
+
+def _configure_signatures(library: ctypes.CDLL) -> None:
+    """Attach explicit ctypes argument and return types for all 11 exported ABI v1 functions."""
+    library.freehand_abi_version.argtypes = []
+    library.freehand_abi_version.restype = ctypes.c_uint32
+
+    library.freehand_abi_compute_context_budget.argtypes = [
+        ctypes.POINTER(_AbiContextInput),
+        ctypes.c_size_t,
+        ctypes.POINTER(_AbiContextReport),
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_compute_context_budget.restype = ctypes.c_uint32
+
+    library.freehand_abi_compute_cache_economics.argtypes = [
+        ctypes.POINTER(_AbiCacheInput),
+        ctypes.c_size_t,
+        ctypes.POINTER(_AbiCacheReport),
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_compute_cache_economics.restype = ctypes.c_uint32
+
+    library.freehand_abi_longest_prefix_match.argtypes = [
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    library.freehand_abi_longest_prefix_match.restype = ctypes.c_uint32
+
+    library.freehand_abi_clean_terminal_output.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    library.freehand_abi_clean_terminal_output.restype = ctypes.c_uint32
+
+    library.freehand_abi_validate_usage_sample.argtypes = [
+        ctypes.POINTER(_AbiUsageSample),
+        ctypes.c_size_t,
+        ctypes.POINTER(_AbiUsageSample),
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_validate_usage_sample.restype = ctypes.c_uint32
+
+    library.freehand_abi_sanitize_usage_note.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_sanitize_usage_note.restype = ctypes.c_uint32
+
+    library.freehand_abi_compute_keyword_bloom.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_compute_keyword_bloom.restype = ctypes.c_uint64
+
+    library.freehand_abi_serialize_offline_stack.argtypes = [
+        ctypes.POINTER(_AbiOfflineStackEntry),
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    library.freehand_abi_serialize_offline_stack.restype = ctypes.c_uint32
+
+    library.freehand_abi_deserialize_offline_stack.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_size_t,
+        ctypes.POINTER(_AbiOfflineStackEntry),
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    library.freehand_abi_deserialize_offline_stack.restype = ctypes.c_uint32
+
+    library.freehand_abi_smart_select_stack.argtypes = [
+        ctypes.POINTER(_AbiOfflineStackEntry),
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_uint32,
+        ctypes.POINTER(_AbiSmartSelectReport),
+        ctypes.c_size_t,
+    ]
+    library.freehand_abi_smart_select_stack.restype = ctypes.c_uint32
+
+
+def _load_native_library() -> tuple[ctypes.CDLL | None, str]:
+    """Attempt to load freehand_core shared library and verify ABI v1 compatibility."""
+    for candidate_path in _candidate_library_paths():
+        if not candidate_path.is_file():
+            continue
+        try:
+            loaded_library = ctypes.CDLL(str(candidate_path))
+            _configure_signatures(loaded_library)
+            if int(loaded_library.freehand_abi_version()) == EXPECTED_ABI_VERSION:
+                return loaded_library, str(candidate_path)
+        except (OSError, AttributeError, ValueError):
+            continue
+    return None, ""
+
+
+# Loaded C99 shared library handle (None when running in pure-Python container fallback mode).
+_NATIVE_LIBRARY, _NATIVE_LIBRARY_PATH = _load_native_library()
+
+
+def is_native_core_loaded() -> bool:
+    """Return True when the compiled C99 freehand_core shared library is active."""
+    return _NATIVE_LIBRARY is not None
+
+
+def engine_name() -> str:
+    """Return 'c99-native' when freehand_core DLL/SO is bound, else 'python-fallback'."""
+    return "c99-native" if _NATIVE_LIBRARY is not None else "python-fallback"
+
+
+def native_library_path() -> str:
+    """Return the loaded native library path, or empty string when using Python fallback."""
+    return _NATIVE_LIBRARY_PATH
+
+
+def clean_terminal_output_native(raw_text: str) -> tuple[str, int] | None:
+    """Invoke C99 O(N) ANSI/CR cleaner, returning None if native core is unavailable."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    # UTF-8 encoded raw terminal bytes.
+    raw_bytes = raw_text.encode("utf-8", "replace")
+    # Output buffer sized safely for raw_bytes plus NUL terminator.
+    output_capacity = len(raw_bytes) + 1
+    # Mutable C character buffer receiving cleaned output.
+    output_buffer = ctypes.create_string_buffer(output_capacity)
+    # Output cleaned byte length.
+    output_length = ctypes.c_size_t(0)
+    # Stripped byte count.
+    stripped_bytes = ctypes.c_size_t(0)
+    # C99 status code.
+    status_code = _NATIVE_LIBRARY.freehand_abi_clean_terminal_output(
+        raw_bytes,
+        len(raw_bytes),
+        output_buffer,
+        output_capacity,
+        ctypes.byref(output_length),
+        ctypes.byref(stripped_bytes),
+    )
+    if status_code != 0:
+        return None
+    cleaned_text = output_buffer.raw[: output_length.value].decode("utf-8", "replace")
+    return cleaned_text, int(stripped_bytes.value)
+
+
+def compute_context_budget_native(
+    *,
+    system_tokens: int,
+    messages_tokens: int,
+    tool_calls_tokens: int,
+    tool_outputs_tokens: int,
+    reasoning_tokens: int,
+    window_tokens: int,
+    reserve_tokens: int,
+    effective_cap_percent: int = 100,
+) -> dict[str, Any] | None:
+    """Invoke C99 context-budget + Context Rot calculator, returning None if unavailable."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    # Populated C ABI input struct.
+    abi_input = _AbiContextInput(
+        system_tokens=max(0, int(system_tokens)),
+        messages_tokens=max(0, int(messages_tokens)),
+        tool_calls_tokens=max(0, int(tool_calls_tokens)),
+        tool_outputs_tokens=max(0, int(tool_outputs_tokens)),
+        reasoning_tokens=max(0, int(reasoning_tokens)),
+        window_tokens=max(0, int(window_tokens)),
+        reserve_tokens=max(0, int(reserve_tokens)),
+        effective_cap_percent=max(0, int(effective_cap_percent)),
+        reserved_pad=0,
+    )
+    # Populated C ABI output report struct.
+    abi_report = _AbiContextReport()
+    # C99 status code.
+    status_code = _NATIVE_LIBRARY.freehand_abi_compute_context_budget(
+        ctypes.byref(abi_input),
+        ctypes.sizeof(abi_input),
+        ctypes.byref(abi_report),
+        ctypes.sizeof(abi_report),
+    )
+    if status_code != 0:
+        return None
+    # Human-readable Context Rot level name.
+    rot_names = {0: "clean", 1: "watch", 2: "high"}
+    return {
+        "total_used_tokens": int(abi_report.total_used_tokens),
+        "usable_window_tokens": int(abi_report.usable_window_tokens),
+        "free_headroom_tokens": int(abi_report.free_headroom_tokens),
+        "effective_window_tokens": int(abi_report.effective_window_tokens),
+        "used_percent": round(int(abi_report.used_percent_tenths) / 10.0, 1),
+        "effective_used_percent": round(int(abi_report.effective_used_percent_tenths) / 10.0, 1),
+        "noise_ratio_pct": round(int(abi_report.noise_ratio_tenths) / 10.0, 1),
+        "rot_risk_level": rot_names.get(int(abi_report.rot_risk_level), "clean"),
+        "is_near_limit": bool(abi_report.is_near_limit),
+        "is_overflowing": bool(abi_report.is_overflowing),
+    }
+
+
+def compute_cache_economics_native(
+    *,
+    input_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    remaining_after_prune_tokens: int,
+    pruned_tokens: int,
+    input_rate_per_tok: float,
+    cached_rate_per_tok: float,
+    write_rate_per_tok: float,
+    elapsed_seconds: int,
+    ttl_seconds: int,
+    matched_prefix_frames: int,
+) -> dict[str, Any] | None:
+    """Invoke C99 HOT/COLD cache economics & break-even calculator."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    # C ABI input struct with rates scaled to integer microdollars per 1M tokens.
+    abi_input = _AbiCacheInput(
+        input_tokens=max(0, int(input_tokens)),
+        cached_read_tokens=max(0, int(cached_tokens)),
+        cache_write_tokens=max(0, int(cache_write_tokens)),
+        remaining_after_prune_tokens=max(0, int(remaining_after_prune_tokens)),
+        pruned_tokens=max(0, int(pruned_tokens)),
+        input_rate_microdollars_per_million=max(0, round(float(input_rate_per_tok) * 1e12)),
+        cached_rate_microdollars_per_million=max(0, round(float(cached_rate_per_tok) * 1e12)),
+        write_rate_microdollars_per_million=max(0, round(float(write_rate_per_tok) * 1e12)),
+        elapsed_seconds=max(0, int(elapsed_seconds)),
+        ttl_seconds=max(0, int(ttl_seconds)),
+        matched_prefix_frames=max(0, int(matched_prefix_frames)),
+        reserved_pad=0,
+    )
+    # C ABI output struct.
+    abi_report = _AbiCacheReport()
+    # C99 status code.
+    status_code = _NATIVE_LIBRARY.freehand_abi_compute_cache_economics(
+        ctypes.byref(abi_input),
+        ctypes.sizeof(abi_input),
+        ctypes.byref(abi_report),
+        ctypes.sizeof(abi_report),
+    )
+    if status_code != 0:
+        return None
+    is_hot = bool(abi_report.is_cache_hot)
+    breakeven = int(abi_report.prune_breakeven_turns)
+    if not is_hot:
+        recommendation = "safe_cold_resume" if pruned_tokens > 0 else "idle"
+    elif abi_report.is_prune_economical:
+        recommendation = f"profitable_in_{breakeven}_turns"
+    else:
+        recommendation = "wait_cache_hot"
+    return {
+        "cache_state": "hot" if is_hot else "cold",
+        "ttl_remaining_s": int(abi_report.ttl_remaining_seconds),
+        "cache_hit_pct": round(int(abi_report.cache_hit_tenths) / 10.0, 1),
+        "cache_saved_usd": round(int(abi_report.saved_microdollars) / 1e6, 6),
+        "prune_bust_cost_usd": round(int(abi_report.prune_bust_microdollars) / 1e6, 6),
+        "prune_breakeven_turns": breakeven,
+        "recommendation": recommendation,
+    }
+
+
+def _split_hex_digest_128(hex_digest: str) -> tuple[int, int]:
+    """Split the first 32 hex chars of a SHA-256 digest into (low_u64, high_u64)."""
+    normalized = (str(hex_digest or "") + ("0" * 32))[:32]
+    low_u64 = int(normalized[:16], 16)
+    high_u64 = int(normalized[16:32], 16)
+    return low_u64, high_u64
+
+
+def longest_prefix_match_native(
+    previous_hashes: list[str],
+    current_hashes: list[str],
+    current_tokens: list[int],
+) -> tuple[int, int] | None:
+    """Invoke C99 flat-stack longest prefix match over 128-bit digest arrays."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    previous_count = len(previous_hashes)
+    current_count = len(current_hashes)
+    if previous_count == 0 or current_count == 0:
+        return 0, 0
+    prev_lo_arr = (ctypes.c_uint64 * previous_count)()
+    prev_hi_arr = (ctypes.c_uint64 * previous_count)()
+    for index, digest in enumerate(previous_hashes):
+        prev_lo_arr[index], prev_hi_arr[index] = _split_hex_digest_128(digest)
+    curr_lo_arr = (ctypes.c_uint64 * current_count)()
+    curr_hi_arr = (ctypes.c_uint64 * current_count)()
+    curr_tok_arr = (ctypes.c_uint32 * current_count)()
+    for index, digest in enumerate(current_hashes):
+        curr_lo_arr[index], curr_hi_arr[index] = _split_hex_digest_128(digest)
+        curr_tok_arr[index] = max(0, min(int(current_tokens[index]), 0xFFFFFFFF))
+    matched_frames = ctypes.c_uint32(0)
+    matched_tokens = ctypes.c_uint64(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_longest_prefix_match(
+        prev_lo_arr,
+        prev_hi_arr,
+        previous_count,
+        curr_lo_arr,
+        curr_hi_arr,
+        curr_tok_arr,
+        current_count,
+        ctypes.byref(matched_frames),
+        ctypes.byref(matched_tokens),
+    )
+    if status_code != 0:
+        return None
+    return int(matched_frames.value), int(matched_tokens.value)
+
+
+def compute_keyword_bloom_native(text: str) -> int | None:
+    """Compute a 64-bit keyword Bloom filter signature in C99."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    encoded = text.encode("utf-8", "replace")
+    return int(_NATIVE_LIBRARY.freehand_abi_compute_keyword_bloom(encoded, len(encoded)))
+
+
+def _entries_to_c_array(entries: list[dict[str, Any]]) -> Any:
+    """Convert Python offline-stack entry dicts into a ctypes array of _AbiOfflineStackEntry."""
+    bounded_entries = entries[:MAXIMUM_OFFLINE_FRAMES]
+    array_type = _AbiOfflineStackEntry * max(1, len(bounded_entries))
+    c_array = array_type()
+    for index, entry in enumerate(bounded_entries):
+        lo_val, hi_val = _split_hex_digest_128(str(entry.get("prefix_hash") or ""))
+        c_array[index] = _AbiOfflineStackEntry(
+            frame_index=max(0, int(entry.get("frame_index", index))),
+            token_count=max(0, int(entry.get("token_count", 0))),
+            tier=max(0, int(entry.get("tier", 1))),
+            is_masked=1 if entry.get("is_masked") else 0,
+            prefix_hash_lo=lo_val,
+            prefix_hash_hi=hi_val,
+            keyword_bloom_u64=int(entry.get("keyword_bloom_u64", 0)) & 0xFFFFFFFFFFFFFFFF,
+        )
+    return c_array, len(bounded_entries)
+
+
+def serialize_offline_stack_native(entries: list[dict[str, Any]]) -> bytes | None:
+    """Serialize flat-stack entries into checksummed FHCS v1 binary bytes in C99."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    c_array, count = _entries_to_c_array(entries)
+    capacity = OFFLINE_HEADER_BYTES + (count * OFFLINE_ENTRY_BYTES)
+    out_buffer = (ctypes.c_uint8 * max(1, capacity))()
+    bytes_written = ctypes.c_size_t(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_serialize_offline_stack(
+        c_array,
+        count,
+        ctypes.sizeof(_AbiOfflineStackEntry),
+        out_buffer,
+        capacity,
+        ctypes.byref(bytes_written),
+    )
+    if status_code != 0:
+        return None
+    return bytes(out_buffer[: bytes_written.value])
+
+
+def deserialize_offline_stack_native(raw_bytes: bytes) -> list[dict[str, Any]] | None:
+    """Deserialize and verify checksummed FHCS v1 binary bytes in C99."""
+    if _NATIVE_LIBRARY is None or not raw_bytes:
+        return None
+    in_buffer = (ctypes.c_uint8 * len(raw_bytes)).from_buffer_copy(raw_bytes)
+    out_array = (_AbiOfflineStackEntry * MAXIMUM_OFFLINE_FRAMES)()
+    entry_count = ctypes.c_uint32(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_deserialize_offline_stack(
+        in_buffer,
+        len(raw_bytes),
+        out_array,
+        MAXIMUM_OFFLINE_FRAMES,
+        ctypes.sizeof(_AbiOfflineStackEntry),
+        ctypes.byref(entry_count),
+    )
+    if status_code != 0:
+        return None
+    result: list[dict[str, Any]] = []
+    for index in range(int(entry_count.value)):
+        item = out_array[index]
+        result.append({
+            "frame_index": int(item.frame_index),
+            "token_count": int(item.token_count),
+            "tier": int(item.tier),
+            "is_masked": bool(item.is_masked),
+            "prefix_hash": f"{int(item.prefix_hash_lo):016x}{int(item.prefix_hash_hi):016x}",
+            "keyword_bloom_u64": int(item.keyword_bloom_u64),
+        })
+    return result
+
+
+def smart_select_stack_native(
+    entries: list[dict[str, Any]],
+    *,
+    query_bloom_u64: int,
+    token_budget: int,
+    keep_recent_frames: int,
+    is_cache_hot: bool,
+) -> tuple[list[bool], dict[str, int]] | None:
+    """Run C99 monotonic Smart Stack Selector returning (keep_mask, report)."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    c_array, count = _entries_to_c_array(entries)
+    if count == 0:
+        return [], {"selected_count": 0, "offloaded_count": 0, "selected_tokens": 0, "offloaded_tokens": 0}
+    keep_mask = (ctypes.c_uint8 * count)()
+    abi_report = _AbiSmartSelectReport()
+    status_code = _NATIVE_LIBRARY.freehand_abi_smart_select_stack(
+        c_array,
+        count,
+        ctypes.sizeof(_AbiOfflineStackEntry),
+        int(query_bloom_u64) & 0xFFFFFFFFFFFFFFFF,
+        max(0, int(token_budget)),
+        max(0, int(keep_recent_frames)),
+        1 if is_cache_hot else 0,
+        keep_mask,
+        count,
+        ctypes.byref(abi_report),
+        ctypes.sizeof(abi_report),
+    )
+    if status_code != 0:
+        return None
+    return [bool(keep_mask[i]) for i in range(count)], {
+        "selected_count": int(abi_report.selected_count),
+        "offloaded_count": int(abi_report.offloaded_count),
+        "selected_tokens": int(abi_report.selected_tokens),
+        "offloaded_tokens": int(abi_report.offloaded_tokens),
+    }
+
+
+def validate_usage_sample_native(
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cost_microdollars: int,
+    window_used_tenths: int,
+    window_minutes: int,
+) -> dict[str, int] | None:
+    """Validate and clamp a usage sample through the C99 protective barrier."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    raw_sample = _AbiUsageSample(
+        input_tokens=max(0, int(input_tokens)),
+        output_tokens=max(0, int(output_tokens)),
+        cost_microdollars=max(0, int(cost_microdollars)),
+        window_used_tenths=max(0, int(window_used_tenths)),
+        window_minutes=max(0, int(window_minutes)),
+    )
+    clean_sample = _AbiUsageSample()
+    status_code = _NATIVE_LIBRARY.freehand_abi_validate_usage_sample(
+        ctypes.byref(raw_sample),
+        ctypes.sizeof(raw_sample),
+        ctypes.byref(clean_sample),
+        ctypes.sizeof(clean_sample),
+    )
+    if status_code != 0:
+        return None
+    return {
+        "input_tokens": int(clean_sample.input_tokens),
+        "output_tokens": int(clean_sample.output_tokens),
+        "cost_microdollars": int(clean_sample.cost_microdollars),
+        "window_used_tenths": int(clean_sample.window_used_tenths),
+        "window_minutes": int(clean_sample.window_minutes),
+    }
+
+
+def sanitize_usage_note_native(raw_note: str, max_bytes: int = 300) -> str | None:
+    """Redact credentials and strip control bytes from usage notes in C99."""
+    if _NATIVE_LIBRARY is None:
+        return None
+    encoded = raw_note.encode("utf-8", "replace")
+    capacity = max(32, int(max_bytes) + 1)
+    out_buffer = ctypes.create_string_buffer(capacity)
+    status_code = _NATIVE_LIBRARY.freehand_abi_sanitize_usage_note(encoded, out_buffer, capacity)
+    if status_code != 0:
+        return None
+    return out_buffer.value.decode("utf-8", "replace")

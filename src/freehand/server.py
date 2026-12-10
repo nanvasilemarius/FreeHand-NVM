@@ -31,12 +31,13 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 from freehand import __version__, connections, export, mcp, modelicons, session, ui, usercommands, workbench
-from freehand.control import IMAGES_MAX, ControlError, Controller, history
+from freehand.control import IMAGES_MAX, WATCH_EVERY_S, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import plan_signs
@@ -63,6 +64,10 @@ def themed(page: bytes) -> bytes:
 PING_S = 15.0                  # a comment line this often keeps an idle event stream open through proxies and sleeps
 TICKET_TTL_S = 1800.0          # a short-lived, path-scoped ticket for URLs that cannot carry an Authorization header
 TICKET_ROUTES = frozenset({"images", "queued-images", "file", "pdf", "events"})
+SSE_QUEUE_MAX = 512            # bound per-client SSE memory; stalled clients receive a resync signal
+MAX_IDLE_CONTROLLERS = 16      # bound in-memory idle sessions to prevent unbounded RAM growth
+IDLE_EVICT_S = 900.0           # evict unwatched, non-busy controllers after 15 minutes of inactivity
+OVERVIEW_TTL_S = 2.0           # short TTL cache for /api/state to stop redundant disk scans during UI switches
 BODY_MAX = 64_000_000          # a message may carry a few images
 IMAGE_MAX = 4_000_000          # what the terminal interface accepts for one image
 FILES_MAX = 20000              # files looked through for an @ mention
@@ -236,9 +241,13 @@ class Hub:
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()
-        self.token = secrets.token_urlsafe(24)
+        # 256-bit CSPRNG token (128-bit post-quantum security against Grover search per NIST SP 800-131A / CNSA 2.0).
+        self.token = secrets.token_urlsafe(32)
         self.tickets: dict[str, tuple[str, float]] = {}
+        self._overview_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
         self.controllers: dict[str, Controller] = {}
+        self._creating: dict[str, threading.Event] = {}
+        self._stop = threading.Event()
         self.lock = threading.Lock()
         self._signin_lock = threading.Lock()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
@@ -247,6 +256,46 @@ class Hub:
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
+        threading.Thread(target=self._watch_loop, name="freehand-hub-watch", daemon=True).start()
+
+    def close(self) -> None:
+        self._stop.set()
+        with self.lock:
+            controllers = list(self.controllers.values())
+            self.controllers.clear()
+        for controller in controllers:
+            controller.close()
+        self.workbench.close()
+        self.html_previews.close()
+
+    def _evict_idle_controllers(self) -> None:
+        now = time.time()
+        to_close: list[Controller] = []
+        with self.lock:
+            idle = [(sid, c) for sid, c in self.controllers.items() if not c.busy and not c.listeners]
+            idle.sort(key=lambda item: item[1].last_access)
+            excess = max(0, len(idle) - MAX_IDLE_CONTROLLERS)
+            for idx, (sid, c) in enumerate(idle):
+                if idx < excess or (now - c.last_access) > IDLE_EVICT_S:
+                    self.controllers.pop(sid, None)
+                    to_close.append(c)
+        for c in to_close:
+            c.close()
+
+    def _watch_loop(self) -> None:
+        ticks = 0
+        while not self._stop.wait(WATCH_EVERY_S):
+            with self.lock:
+                snapshot = list(self.controllers.values())
+            for controller in snapshot:
+                if self._stop.is_set():
+                    break
+                if controller.listeners or controller.elsewhere:
+                    controller.watch_tick()
+            ticks += 1
+            if ticks >= 20:
+                ticks = 0
+                self._evict_idle_controllers()
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
         """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.
@@ -257,7 +306,7 @@ class Hub:
         with self.lock:
             now = time.time()
             self.tickets = {value: item for value, item in self.tickets.items() if item[1] > now}
-            ticket = held if held and self.tickets.get(held, ("", 0.0))[0] == scope else secrets.token_urlsafe(24)
+            ticket = held if held and self.tickets.get(held, ("", 0.0))[0] == scope else secrets.token_urlsafe(32)
             self.tickets[ticket] = (scope, now + TICKET_TTL_S)
         return ticket
 
@@ -303,13 +352,37 @@ class Hub:
         return self.folder(data.get("cwd"))
 
     def controller(self, sid: str) -> Controller:
-        with self.lock:
-            if sid not in self.controllers:
+        if not sid or "/" in sid or "\\" in sid or sid in (".", "..") or Path(sid).name != sid:
+            raise ApiError(404, "No such session.")
+        while True:
+            with self.lock:
+                existing = self.controllers.get(sid)
+                if existing is not None:
+                    existing.last_access = time.time()
+                    return existing
+                waiter = self._creating.get(sid)
+                if waiter is None:
+                    waiter = threading.Event()
+                    self._creating[sid] = waiter
+                    creator = True
+                else:
+                    creator = False
+            if not creator:
+                waiter.wait(timeout=30.0)
+                continue
+            try:
                 d = session.sessions_dir() / sid
-                if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
+                if not (d / "session.json").is_file():
                     raise ApiError(404, "No such session.")
-                self.controllers[sid] = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
-            return self.controllers[sid]
+                created = Controller(d, Path(session.info(d).get("cwd") or self.cwd), auto_watch=False)
+                with self.lock:
+                    self.controllers[sid] = created
+                    created.last_access = time.time()
+                return created
+            finally:
+                with self.lock:
+                    self._creating.pop(sid, None)
+                    waiter.set()
 
     def listed_sessions(self) -> list[dict[str, Any]]:
         found = session.all_sessions()
@@ -437,7 +510,18 @@ class Hub:
         return [{"path": p["path"], "name": p["name"], "count": p["count"]}
                 for p in self.projects(cwd, limit=10**6) if needle in p["name"].lower() and not p["missing"]][:10]
 
+    def invalidate_overview(self) -> None:
+        with self.lock:
+            self._overview_cache.clear()
+
     def overview(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = ()) -> dict[str, Any]:
+        every_key = tuple(sorted((str(e) if e is not None else "") for e in every))
+        cache_key = (str(cwd) if cwd else None, limit, every_key)
+        now = time.time()
+        with self.lock:
+            hit = self._overview_cache.get(cache_key)
+            if hit is not None and (now - hit[0]) < OVERVIEW_TTL_S:
+                return dict(hit[1])
         found = self.listed_sessions()
         projects = self.projects(cwd, limit=10**6, every=every, found=found)
         listed = {p["path"] for p in projects}           # a project taken off the sidebar takes its pins with it
@@ -454,20 +538,26 @@ class Hub:
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
-        return {"version": __version__, "message_modes": ["steer", "queue"],
-                "cwd": str(cwd) if cwd else None, "no_project": no_project,
-                "home": str(Path.home()), "sessions": rows,
-                "model": fresh.get("model"), "reasoning_effort": fresh.get("reasoning_effort"),
-                "models_scope": ui.models_scope(fresh), "service": ui.service_text(fresh),
-                "connection": fresh.get("connection_id") or "current",
-                "projects": projects, "projects_total": total, "pinned": pinned,
-                "trust": session.trust(cwd) if cwd else None, "project": session.project_key(cwd) if cwd else None,
-                "efforts": session.model_efforts(fresh), "default_efforts": list(ui.EFFORTS),
-                "theme": settings.get("web_theme") or "dark",
-                # not set, the page shows thoughts as text (the terminal, short of room, shows their titles); the
-                # work of a turn is folded into one line either way
-                "show_thinking": settings.get("show_thinking") or "full",
-                "ready": self.ready(settings), "git": bool(cwd and session.git_root(cwd) is not None)}
+        ui.warm_models(fresh)
+        result = {"version": __version__, "message_modes": ["steer", "queue"],
+                  "cwd": str(cwd) if cwd else None, "no_project": no_project,
+                  "home": str(Path.home()), "sessions": rows,
+                  "model": fresh.get("model"), "reasoning_effort": fresh.get("reasoning_effort"),
+                  "models_scope": ui.models_scope(fresh), "service": ui.service_text(fresh),
+                  "connection": fresh.get("connection_id") or "current",
+                  "projects": projects, "projects_total": total, "pinned": pinned,
+                  "trust": session.trust(cwd) if cwd else None, "project": session.project_key(cwd) if cwd else None,
+                  "efforts": session.model_efforts(fresh), "default_efforts": list(ui.EFFORTS),
+                  "theme": settings.get("web_theme") or "dark",
+                  # not set, the page shows thoughts as text (the terminal, short of room, shows their titles); the
+                  # work of a turn is folded into one line either way
+                  "show_thinking": settings.get("show_thinking") or "full",
+                  "ready": self.ready(settings), "git": bool(cwd and session.git_root(cwd) is not None)}
+        with self.lock:
+            if len(self._overview_cache) >= 32:
+                self._overview_cache.clear()
+            self._overview_cache[cache_key] = (time.time(), result)
+        return dict(result)
 
     def ready(self, settings: dict[str, Any]) -> bool:
         """Whether a new session would have something to sign its requests with."""
@@ -928,7 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 cfg = session.new_config(hub.location(query) or hub.cwd, interactive=True)
             try:
-                self.json(ui.models_reply(cfg))
+                self.json(ui.models_reply(cfg, cached_only=query.get("cached") == "1"))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None
@@ -1039,7 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
             c = hub.controller(parts[2])
             try:
                 cfg = c.agent.cfg.copy()
-                self.json(ui.models_reply(cfg))
+                self.json(ui.models_reply(cfg, cached_only=query.get("cached") == "1"))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None
@@ -1052,10 +1142,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def events(self, c: Controller, after: int | None = None) -> None:
         """Server-sent events: the session's state first, then any missed buffered events (Last-Event-ID), then live."""
-        inbox: queue.Queue[dict[str, Any]] = queue.Queue()
+        inbox: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=SSE_QUEUE_MAX)
+        overflow = threading.Event()
+
+        def enqueue(event: dict[str, Any]) -> None:
+            try:
+                inbox.put_nowait(event)
+            except queue.Full:
+                # Drop oldest queued item and flag resync so a slow client cannot grow RAM unboundedly.
+                try:
+                    inbox.get_nowait()
+                except queue.Empty:
+                    pass
+                overflow.set()
+                try:
+                    inbox.put_nowait({"type": "resync", "seq": c.seq})
+                except queue.Full:
+                    pass
+
         with c.lock:
+            c.last_access = time.time()
             missed = c.replay_after(after) if after is not None else None
-            c.listeners.append(inbox.put)
+            c.listeners.append(enqueue)
             hello_seq = c.seq
         try:
             self.send_response(200)
@@ -1064,18 +1172,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            pending: list[dict[str, Any]] = [
+            pending: deque[dict[str, Any]] = deque([
                 {"type": "hello", "state": c.state(), "resumed": missed is not None, "seq": hello_seq},
                 *(missed or []),
-            ]
-            while True:
+            ])
+            while not c.closed:
                 if pending:
-                    event: dict[str, Any] | None = pending.pop(0)
+                    event: dict[str, Any] | None = pending.popleft()
                 else:
                     try:
                         event = inbox.get(timeout=PING_S)
                     except queue.Empty:
                         event = None
+                if overflow.is_set() and event and event.get("type") == "resync":
+                    overflow.clear()
                 if event:
                     eid = f"id: {event['seq']}\n" if "seq" in event else ""
                     data = f"{eid}data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -1087,8 +1197,9 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             with c.lock:
-                if inbox.put in c.listeners:
-                    c.listeners.remove(inbox.put)
+                c.last_access = time.time()
+                if enqueue in c.listeners:
+                    c.listeners.remove(enqueue)
 
     def do_POST(self) -> None:
         self.hub.active = time.time()
@@ -1098,6 +1209,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "This request did not come from Freehand's own page.", "code": "forbidden"}, 403)
             return
         try:
+            self.hub.invalidate_overview()
             self.json(self.post([p for p in urllib.parse.urlsplit(self.path).path.split("/") if p], self.body()))
         except ApiError as exc:
             if exc.status in (400, 413):              # perhaps refused before the body was read: as above
@@ -1274,11 +1386,7 @@ def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
     close = httpd.server_close
 
     def close_workbench() -> None:
-        for controller in list(hub.controllers.values()):
-            controller.closed = True
-            controller.suggestions.cancel()
-        hub.workbench.close()
-        hub.html_previews.close()
+        hub.close()
         close()
 
     httpd.server_close = close_workbench

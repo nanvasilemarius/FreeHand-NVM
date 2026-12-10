@@ -1,0 +1,35 @@
+# File: desktop/native/tools/freehand_c99_rules.yml
+# Created: 2026-12-10 | Modified: 2026-12-10
+# License: MIT (FreeHand contributors)
+# Summary: FreeHand-specific Semgrep C99 safety rules enforcing R-LIB-1..6 and R-LANG-1 bans.
+rules:
+  - id: freehand-banned-unsafe-libc
+    languages: [c]
+    severity: ERROR
+    message: "Banned unsafe C standard library call (FreeHand R-LIB-1/2/3/4/6). Use freehand_safe_memory.h."
+    pattern-either:
+      - pattern: memcpy(...)
+      - pattern: memmove(...)
+      - pattern: memset(...)
+      - pattern: memcmp(...)
+      - pattern: strcpy(...)
+      - pattern: strncpy(...)
+      - pattern: strcat(...)
+      - pattern: strncat(...)
+      - pattern: strlen(...)
+      - pattern: strcmp(...)
+      - pattern: malloc(...)
+      - pattern: calloc(...)
+      - pattern: realloc(...)
+      - pattern: free(...)
+      - pattern: sprintf(...)
+      - pattern: snprintf(...)
+      - pattern: printf(...)
+      - pattern: system(...)
+      - pattern: atoi(...)
+      - pattern: getenv(...)
+  - id: freehand-banned-goto
+    languages: [c]
+    severity: ERROR
+    message: "goto is banned in FreeHand C99 native code (R-LANG-1 / NASA Power of 10 Rule 1)."
+    pattern: goto $LABEL;

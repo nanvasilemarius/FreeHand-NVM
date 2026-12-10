@@ -16,9 +16,12 @@ signed in; its numbers are those of the account Codex is signed in to.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -30,36 +33,65 @@ from freehand.runtime import auth
 CODEX_TIMEOUT_S = 15
 INSTALL_TIMEOUT_S = 300
 CACHE_S = 60                    # the page may be opened often; the service is asked at most this often
+MAX_RPC_LINE_BYTES = 1_048_576
+MAX_RPC_LINES = 500
 CODEX_INSTALL = "npm install -g @openai/codex"
 CODEX_LOGIN = "codex login"
+_SECRET_REDACT_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._\-]{8,}|sk-[A-Za-z0-9_\-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{10,})"
+)
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _lock = threading.Lock()
 
 
+def sanitize_detail(text: Any, limit: int = 200) -> str:
+    """Redact credentials, strip control chars, and clamp length before showing external errors."""
+    raw = str(text or "")
+    redacted = _SECRET_REDACT_RE.sub("[redacted]", raw)
+    cleaned = "".join(ch for ch in redacted if ord(ch) >= 32 or ch == "\n")
+    first_line = cleaned.splitlines()[0] if cleaned.splitlines() else ""
+    return first_line[:limit]
+
+
 def find_codex() -> str | None:
     """The Codex CLI: on PATH, or where npm puts global programs, which a server started from the desktop (with the
     short PATH of a graphical session) would not find by PATH alone."""
-    found = shutil.which("codex")
-    if found:
-        return found
+    names = ("codex.cmd", "codex.exe", "codex") if sys.platform == "win32" else ("codex",)
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
     places = [Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            places.insert(0, Path(appdata) / "npm")
     node = shutil.which("node")
     if node:
         places.insert(0, Path(os.path.realpath(node)).parent)
     for place in places:
-        if os.access(place / "codex", os.X_OK):
-            return str(place / "codex")
+        for name in names:
+            candidate = place / name
+            if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+                return str(candidate)
     return None
 
 
 def find_npm() -> str | None:
-    found = shutil.which("npm")
-    if found:
-        return found
+    names = ("npm.cmd", "npm.exe", "npm") if sys.platform == "win32" else ("npm",)
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
     node = shutil.which("node")
-    beside = Path(os.path.realpath(node)).parent / "npm" if node else None
-    return str(beside) if beside and os.access(beside, os.X_OK) else None
+    if node:
+        parent = Path(os.path.realpath(node)).parent
+        for name in names:
+            beside = parent / name
+            if beside.is_file() and (sys.platform == "win32" or os.access(beside, os.X_OK)):
+                return str(beside)
+    return None
 
 
 def install_codex() -> dict[str, Any]:
@@ -93,7 +125,14 @@ def _rpc(command: list[str], calls: list[tuple[str, dict[str, Any] | None]], tim
 
         def reply(want: int) -> dict[str, Any]:
             assert proc.stdout is not None
-            for line in proc.stdout:
+            seen_lines = 0
+            while seen_lines < MAX_RPC_LINES:
+                line = proc.stdout.readline(MAX_RPC_LINE_BYTES + 1)
+                if not line:
+                    break
+                seen_lines += 1
+                if len(line) > MAX_RPC_LINE_BYTES:
+                    raise OSError("the app server returned an oversized line")
                 try:
                     data = json.loads(line)
                 except ValueError:
@@ -121,12 +160,27 @@ def _codex_windows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     windows = []
     for key in ("primary", "secondary"):
         w = snapshot.get(key)
-        if not isinstance(w, dict) or not isinstance(w.get("usedPercent"), (int, float)):
+        if not isinstance(w, dict):
+            continue
+        raw_used = w.get("usedPercent")
+        if isinstance(raw_used, bool) or not isinstance(raw_used, (int, float)) or not math.isfinite(float(raw_used)):
             continue
         resets, minutes = w.get("resetsAt"), w.get("windowDurationMins")
-        windows.append({"id": key, "used_percent": max(0.0, min(100.0, float(w["usedPercent"]))),
-                        "minutes": int(minutes) if isinstance(minutes, (int, float)) and minutes > 0 else None,
-                        "resets_at": float(resets) if isinstance(resets, (int, float)) and resets > 0 else None})
+        valid_minutes = (
+            int(minutes)
+            if not isinstance(minutes, bool) and isinstance(minutes, (int, float))
+            and math.isfinite(float(minutes)) and 1 <= float(minutes) <= 525600
+            else None
+        )
+        valid_resets = (
+            float(resets)
+            if not isinstance(resets, bool) and isinstance(resets, (int, float))
+            and math.isfinite(float(resets)) and float(resets) > 0
+            else None
+        )
+        windows.append({"id": key, "used_percent": max(0.0, min(100.0, float(raw_used))),
+                        "minutes": valid_minutes,
+                        "resets_at": valid_resets})
     return windows
 
 
@@ -143,18 +197,18 @@ def chatgpt() -> dict[str, Any]:
         _, limits = _rpc([codex, "app-server"], [("account/read", {"refreshToken": True}),
                                                  ("account/rateLimits/read", None)], CODEX_TIMEOUT_S)
     except (OSError, ValueError) as exc:
-        return {**base, "state": "error", "detail": str(exc)[:200]}
+        return {**base, "state": "error", "detail": sanitize_detail(exc)}
     if "error" in limits:
-        message = str((limits["error"] or {}).get("message") or "")
+        message = sanitize_detail((limits["error"] or {}).get("message") or "")
         signed_out = any(word in message.lower() for word in ("401", "unauthorized", "not logged in", "auth"))
         return {**base, "state": "signed_out" if signed_out else "error", "login": CODEX_LOGIN,
-                "detail": message.splitlines()[0][:200] if message else ""}
+                "detail": message}
     result = limits.get("result") or {}
     snapshot = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
     windows = _codex_windows(snapshot)
     if not windows:
         return {**base, "state": "error", "detail": "Codex returned no limits for this account."}
-    return {**base, "state": "ok", "plan": str(snapshot.get("planType") or ""), "windows": windows}
+    return {**base, "state": "ok", "plan": sanitize_detail(snapshot.get("planType") or "", 64), "windows": windows}
 
 
 READERS: dict[str, Callable[[], dict[str, Any]]] = {"chatgpt": chatgpt}
@@ -165,10 +219,9 @@ INSTALLERS: dict[str, Callable[[], dict[str, Any]]] = {"chatgpt": install_codex}
 
 def install(service: str) -> dict[str, Any]:
     """Install the program that reports *service*'s limits, then forget what was read before it was there."""
-    installer = INSTALLERS.get(service)
-    if installer is None:
+    if not isinstance(service, str) or service not in INSTALLERS:
         return {"ok": False, "detail": "Nothing to install for this service."}
-    result = installer()
+    result = INSTALLERS[service]()
     with _lock:
         _cache.pop(service, None)
     return result
@@ -176,9 +229,9 @@ def install(service: str) -> dict[str, Any]:
 
 def read(service: str, fresh: bool = False) -> dict[str, Any] | None:
     """The limits of one service, or None when nothing can report them. Cached for a minute unless *fresh*."""
-    reader = READERS.get(service)
-    if reader is None:
+    if not isinstance(service, str) or service not in READERS:
         return None
+    reader = READERS[service]
     now = time.time()
     with _lock:
         hit = _cache.get(service)

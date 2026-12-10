@@ -274,14 +274,14 @@ def validate_advanced(values: dict) -> None:
 
 def locked(path: Path) -> bool:
     try:
-        import fcntl
+        from freehand import filelock
         with (path / ".state" / "session.lock").open("r") as stream:
             try:
-                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                fcntl.flock(stream, fcntl.LOCK_UN)
+                if filelock.lock_file(stream, exclusive=False, blocking=False):
+                    filelock.unlock_file(stream)
             except BlockingIOError:
                 return True
-    except (ImportError, OSError):
+    except OSError:
         pass
     return False
 
@@ -334,10 +334,12 @@ class Workbench:
         if action == "state":
             return workbench_state.read()
         if action == "health":
+            from freehand.runtime import native_core as _native_core
             return {"version": __version__, "pid": os.getpid(), "started": self.started,
                     "busy": self.hub.busy(), "build": self.hub.build, "home": str(auth.home()),
                     "git": bool(shutil.which("git")), "disk_free": shutil.disk_usage(auth.home()).free,
                     "ui_bytes": workbench_state.size(), "terminals": len(self.terminals),
+                    "core_engine": _native_core.engine_name(),
                     "config_ok": self.config_problem() is None, "config_error": self.config_problem()}
         if action == "trash":
             return {"items": [{"id": s["id"], "title": s.get("title"), "cwd": s.get("cwd"),
@@ -356,6 +358,7 @@ class Workbench:
             return {"items": rows, "free": shutil.disk_usage(auth.home()).free}
         if action in ("usage", "tasks"):
             from freehand import ui                 # here, not at the top: ui is heavy and imports half the package
+            import math
             rows = []
             seen = json.loads(workbench_state.read().get("freehand.seen", "{}"))
             for s in self.hub.listed_sessions():
@@ -369,13 +372,44 @@ class Workbench:
                     state = "interrupted"
                 config = read_json(s["path"] / "config.json")
                 service = ui.service_text(config, str(meta.get("auth") or ""))
-                row.update({"updated": s["updated"], "cost": meta.get("cost_usd", 0),
+                raw_cost = meta.get("cost_usd", 0)
+                safe_cost = (float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool)
+                             and math.isfinite(float(raw_cost)) and float(raw_cost) >= 0 else 0.0)
+                raw_in = meta.get("input_tokens", 0)
+                raw_out = meta.get("output_tokens", 0)
+                raw_cached = meta.get("cached_tokens", 0)
+                raw_write = meta.get("cache_write_tokens", 0)
+                raw_saved = meta.get("cache_saved_usd", 0.0)
+                safe_in = max(0, int(raw_in)) if isinstance(raw_in, (int, float)) and not isinstance(raw_in, bool) else 0
+                safe_out = max(0, int(raw_out)) if isinstance(raw_out, (int, float)) and not isinstance(raw_out, bool) else 0
+                safe_cached = max(0, int(raw_cached)) if isinstance(raw_cached, (int, float)) and not isinstance(raw_cached, bool) else 0
+                safe_write = max(0, int(raw_write)) if isinstance(raw_write, (int, float)) and not isinstance(raw_write, bool) else 0
+                safe_saved = (float(raw_saved) if isinstance(raw_saved, (int, float)) and not isinstance(raw_saved, bool)
+                              and math.isfinite(float(raw_saved)) and float(raw_saved) >= 0 else 0.0)
+                from freehand.runtime import native_core as _native_core
+                validated = _native_core.validate_usage_sample_native(
+                    input_tokens=safe_in,
+                    output_tokens=safe_out,
+                    cost_microdollars=round(safe_cost * 1e6),
+                    window_used_tenths=0,
+                    window_minutes=0,
+                )
+                if validated is not None:
+                    safe_in = validated["input_tokens"]
+                    safe_out = validated["output_tokens"]
+                    safe_cost = round(validated["cost_microdollars"] / 1e6, 6)
+                raw_summary = ended.get("summary") or "" if outcome == state else ""
+                clean_summary = _native_core.sanitize_usage_note_native(raw_summary, 300) if raw_summary else ""
+                if clean_summary is None:
+                    clean_summary = limits.sanitize_detail(raw_summary, 300)
+                row.update({"updated": s["updated"], "cost": safe_cost,
                             "cost_known": meta.get("cost_known", True), "model": config.get("model", ""),
                             # a plan is not billed by the token: its cost is what the same use would cost by key
                             "service": service, "plan": service in ui.PLAN_SERVICES,
-                            "input": meta.get("input_tokens", 0), "output": meta.get("output_tokens", 0),
+                            "input": safe_in, "output": safe_out, "cached": safe_cached,
+                            "cache_write": safe_write, "cache_saved_usd": round(safe_saved, 6),
                             "status": state, "seen": seen.get(s["id"], 0),
-                            "summary": str(ended.get("summary") or "") if outcome == state else ""})
+                            "summary": clean_summary})
                 c = self.hub.controllers.get(s["id"])
                 if row["busy"]:                         # for Activity: since when, and what it is at now
                     live = (c.agent.meta if c else None) or meta
@@ -383,8 +417,11 @@ class Workbench:
                                 "doing": c.doing if c and c.busy else None,
                                 "steps": live.get("model_calls", 0), "commands": live.get("bash_calls", 0)})
                 rows.append(row)
-            return {"items": rows,
+            return {"items": rows, "synced_at": time.time(),
               "note": "Local session estimates, not a provider bill or remaining subscription quota."}
+        if action == "context-breakdown":
+            c, _ = self.context(data)
+            return c.context()
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up
@@ -533,11 +570,12 @@ class Workbench:
             shutil.rmtree(path)
             return {"ok": True}
         if action == "endpoint-key":
+            from freehand import connections
             name, key = data.get("name"), data.get("key")
             require(isinstance(name, str) and re.fullmatch(r"[A-Z_][A-Z0-9_]{0,100}", name),
                     "Use an uppercase environment-variable name, such as CUSTOM_API_KEY.")
-            require(key is None or isinstance(key, str) and 0 < len(key.strip()) <= 20000, "Invalid API key.")
-            auth.Store().set_api_key(name, key.strip() if key else None)
+            cleaned = connections.validate_api_key(key) if key is not None else None
+            auth.Store().set_api_key(name, cleaned)
             return {"ok": True}
         if action == "advanced":
             values = data.get("values")
@@ -616,8 +654,29 @@ class Workbench:
             else:
                 raise WorkbenchError("Unknown terminal operation.")
             return {"ok": True}
+        if action == "context-prune":
+            require(data.get("confirm") is True, "Confirm pruning bulky tool outputs.")
+            max_chars = int(data.get("max_chars") or 4000)
+            keep_recent = int(data.get("keep_recent") or 4)
+            return c.prune_tool_outputs(max_chars=max_chars, keep_recent=keep_recent)
+        if action == "context-mask":
+            require(data.get("confirm") is True, "Confirm masking historical observations.")
+            keep_recent = int(data.get("keep_recent") or 6)
+            min_chars = int(data.get("min_chars") or 400)
+            return c.mask_observations(keep_recent=keep_recent, min_chars=min_chars)
+        if action == "context-smart-reload":
+            require(data.get("confirm") is True, "Confirm Smart Cold Reload from SSD stack.")
+            focus = str(data.get("focus") or "")
+            keep_recent = int(data.get("keep_recent") or 6)
+            return c.smart_cold_reload(focus_query=focus, keep_recent=keep_recent)
+        if action == "context-handoff":
+            focus = str(data.get("focus") or "")
+            return {"markdown": c.handoff_brief(focus=focus)}
         if action == "open-folder":
-            run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])
+            if sys.platform == "win32":
+                os.startfile(str(cwd))
+            else:
+                run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])
             return {"ok": True}
         if action == "editor":
             editor = data.get("editor") or "code"
@@ -633,7 +692,8 @@ class Workbench:
             self.idle_folder(cwd)
             source = inside(cwd, data.get("path") or ".")
             raw = data.get("destination")
-            require(isinstance(raw, str) and raw.startswith(("/", "~")), "Choose an absolute destination path.")
+            require(isinstance(raw, str) and bool(raw.strip()) and Path(raw).expanduser().is_absolute(),
+                    "Choose an absolute destination path.")
             target = Path(raw).expanduser().resolve()
             require(not target.exists(),
               "The destination already exists. Choose a new name; nothing was overwritten.", 409)

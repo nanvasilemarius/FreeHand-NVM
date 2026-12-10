@@ -1,0 +1,7 @@
+/*
+ * File: desktop/native/platform/windows/resources/freehand.rc
+ * Created: 2026-12-10 | Modified: 2026-12-10
+ * License: MIT (FreeHand contributors)
+ * Summary: Windows resource script embedding the multi-resolution FreeHand application icon.
+ */
+101 ICON "../../../../build/icon.ico"

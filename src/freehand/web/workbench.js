@@ -8,7 +8,13 @@
     ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
   const prefs = recall("freehand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
   // The active language may change after the startup preferences were loaded.
-  const tr = (en, zh) => document.documentElement.lang === "zh-CN" ? zh || en : en;
+  const tr = (en, zh) => {
+    if (window.freehandTranslate) {
+      const translated = window.freehandTranslate(en);
+      if (translated && translated !== en) return translated;
+    }
+    return document.documentElement.lang === "zh-CN" ? zh || en : en;
+  };
   const label = (key) => { const s = sections.find((s) => s[0] === key); return tr(s[1], s[2]); };
   const defaultKeys = { new: "Mod+N", switcher: "Mod+K", settings: "Mod+,", sidebar: "Mod+B",
     files: "Alt+1", git: "Alt+2", terminal: "Mod+J", tasks: "Alt+4", health: "Alt+5", panel: "Mod+Alt+B" };
@@ -20,6 +26,7 @@
     if (hint) hint.textContent = keys.new.replace("Mod+", MOD);
   };
   let selected = "files";
+  let connectionsCache = null;
   // a commit message being written outlives the Git panel being drawn again (a stage, an unstage, a refresh), one per
   // repository; it is let go once committed
   const commitDrafts = new Map();
@@ -677,7 +684,13 @@
               untracked: file.index === "?" ? "1" : "0" }, sid);
             if (!active(body)) return;
             // coloured as the conversation's diffs are, and opened with the file rather than below the fold
-            patch.innerHTML = diff.patch ? diffHtml(diff.patch) : "";
+            if (diff.patch) {
+              const fmt = window.freehandFormatDiffAsync;
+              patch.innerHTML = fmt ? await fmt(diff.patch, false) : diffHtml(diff.patch);
+              if (!active(body)) return;
+            } else {
+              patch.innerHTML = "";
+            }
             if (!diff.patch) patch.textContent = tr("No textual difference.", "没有文本差异。");
             if (diff.cut) patch.append(text(tr("Diff truncated", "差异已截断")));
             list.querySelectorAll(".wb-row").forEach((r) => r.classList.toggle("on", r.dataset.path === file.path));
@@ -1146,10 +1159,19 @@
         const figures = el("div", "usage-figures");
         const stat = (label, n) => { const box = el("div", "usage-stat");
           box.append(el("span", "", label), el("b", "", n)); return box; };
+        const totalInput = found.reduce((n, s) => n + (s.input || 0), 0);
+        const totalOutput = found.reduce((n, s) => n + (s.output || 0), 0);
+        const totalCached = found.reduce((n, s) => n + (s.cached || 0), 0);
+        const totalWrite = found.reduce((n, s) => n + (s.cache_write || 0), 0);
+        const totalSaved = found.reduce((n, s) => n + (s.cache_saved_usd || 0), 0);
+        const hitRate = totalInput > 0 ? `${Math.min(100, Math.round((totalCached * 1000) / totalInput) / 10)}%` : "—";
         figures.append(stat(tr("Conversations", "会话"), found.length.toLocaleString()),
           stat(tr("Per conversation", "平均每个会话"), found.length ? money(cost / found.length) : "—"),
-          stat(tr("Input tokens", "输入 tokens"), tokens(found.reduce((n, s) => n + (s.input || 0), 0))),
-          stat(tr("Output tokens", "输出 tokens"), tokens(found.reduce((n, s) => n + (s.output || 0), 0))));
+          stat(tr("Input tokens", "输入 tokens"), tokens(totalInput)),
+          stat(tr("Output tokens", "输出 tokens"), tokens(totalOutput)),
+          stat(tr("Cached reads", "缓存命中"), `${tokens(totalCached)} (${hitRate})`),
+          stat(tr("Cache writes", "缓存写入"), tokens(totalWrite)),
+          stat(tr("Cache savings", "缓存节省"), totalSaved > 0 ? money(totalSaved) : "—"));
         overview.append(figures);
         result.replaceChildren(overview);
 
@@ -1180,11 +1202,25 @@
         drawLimits();
       };
       loadLimits(false);
+      const syncedLabel = el("span", "note", data.synced_at
+        ? `${tr("Last synced", "上次同步")}: ${new Date(data.synced_at * 1000).toLocaleTimeString()}` : "");
+      const syncBtn = button(tr("Sync now", "立即同步"), async () => {
+        const fresh = await request("usage");
+        if (!active(body)) return;
+        data.items = fresh.items || [];
+        data.synced_at = fresh.synced_at || Date.now() / 1000;
+        syncedLabel.textContent = `${tr("Last synced", "上次同步")}: ${new Date(data.synced_at * 1000).toLocaleTimeString()}`;
+        await loadLimits(true);
+        draw();
+        toast(tr("Usage synced", "用量已同步"));
+      }, "quiet-btn");
+      const toolbar = el("div", "usage-toolbar");
       const filter = el("label", "usage-filter");
       filter.append(el("span", "", tr("Service", "服务")), select([["", tr("All services", "全部服务")],
         ...services.map((name) => [name, name])], service, (value) => { service = value; drawLimits(); draw(); }));
       filter.hidden = !services.length;
-      body.replaceChildren(filter, limitsBox, result,
+      toolbar.append(filter, syncedLabel, syncBtn);
+      body.replaceChildren(toolbar, limitsBox, result,
         text(data.note, "lede fine-print"),
         text(tr("A conversation counts in the period it was last used in, whole; this is not an invoice. Not every "
           + "service reports its quota, and none is made up here.", "会话按最后使用时间整体计入；这不是账单。并非所有服务"
@@ -1218,6 +1254,111 @@
       const sid = view.session;
       let defaults = data.values.compaction || {};
       let scope = sid ? "current" : "defaults";
+      const breakdownSlot = el("div", "context-breakdown-slot");
+      const renderBreakdown = async () => {
+        if (!sid) {
+          breakdownSlot.replaceChildren(el("div", "card empty",
+            tr("Open a conversation to inspect its live context window breakdown.", "打开会话即可查看实时上下文窗口占用明细。")));
+          return;
+        }
+        try {
+          const ctx = await request("context-breakdown", { session: sid });
+          if (!active(body)) return;
+          const bd = ctx.breakdown || {};
+          const win = Number(bd.window_tokens) || 0;
+          const used = Number(bd.used_tokens) || 0;
+          const pct = Number(bd.used_percent) || 0;
+          const totalParts = Math.max(1, (bd.system_tokens || 0) + (bd.messages_tokens || 0)
+            + (bd.tool_calls_tokens || 0) + (bd.tool_outputs_tokens || 0) + (bd.reasoning_tokens || 0));
+          const bar = el("div", "ctx-bar");
+          const parts = [
+            ["sys", tr("System", "系统"), bd.system_tokens || 0],
+            ["msg", tr("Messages", "消息"), bd.messages_tokens || 0],
+            ["tool", tr("Tool calls & outputs", "工具调用与输出"), (bd.tool_calls_tokens || 0) + (bd.tool_outputs_tokens || 0)],
+            ["reason", tr("Reasoning", "推理"), bd.reasoning_tokens || 0],
+          ];
+          const denom = win > used ? win : totalParts;
+          for (const [cls, lbl, tok] of parts) {
+            if (!tok) continue;
+            const segEl = el("span", `ctx-seg ctx-${cls}`);
+            segEl.style.width = `${Math.max(1.5, Math.min(100, (tok * 100) / denom))}%`;
+            segEl.title = `${lbl}: ${tok.toLocaleString()} tokens`;
+            bar.append(segEl);
+          }
+          const summary = el("div", "ctx-grid");
+          const stat = (lbl, val) => {
+            const box = el("div", "ctx-stat");
+            box.append(el("span", "", lbl), el("b", "", val));
+            return box;
+          };
+          const isHot = bd.cache_state === "hot";
+          const ttlText = isHot ? `${Math.floor((bd.ttl_remaining_s || 0) / 60)}m ${(bd.ttl_remaining_s || 0) % 60}s` : "0s";
+          const cacheLabel = isHot
+            ? `HOT · ${ttlText} · ${bd.cache_hit_pct ?? 0}% hit`
+            : `COLD · $0 bust penalty · ${bd.cache_hit_pct ?? 0}% hit`;
+          const breakevenVal = isHot && (bd.maskable_tokens || 0) > 0
+            ? (bd.prune_breakeven_turns >= 999999 ? "∞" : `${bd.prune_breakeven_turns} turns`)
+            : (isHot ? "—" : "0 turns (cold)");
+          summary.append(
+            stat(tr("Used / Window", "已用 / 窗口"), win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)`
+              : `${used.toLocaleString()} tokens`),
+            stat(tr("Prefix cache", "前缀缓存"), cacheLabel),
+            stat(tr("Mask break-even", "裁剪回本轮数"), breakevenVal),
+            stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`),
+            stat(tr("Messages", "消息"), `${(bd.messages_tokens || 0).toLocaleString()}`),
+            stat(tr("Tool outputs", "工具输出"), `${((bd.tool_calls_tokens || 0) + (bd.tool_outputs_tokens || 0)).toLocaleString()}`),
+            stat(tr("Reasoning", "推理"), `${(bd.reasoning_tokens || 0).toLocaleString()}`),
+            stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—"),
+          );
+          const focusInput = textBox("", "text", tr("Optional handoff focus (e.g. active bug, files)", "可选交接重点（如当前问题、文件）"));
+          const cacheWarning = isHot && bd.recommendation === "wait_cache_hot"
+            ? tr(` Warning: prefix cache is HOT (~$${(bd.prune_bust_cost_usd || 0).toFixed(3)} re-write; wait for cold resume or >${bd.prune_breakeven_turns} turns).`,
+              ` 注意：前缀缓存处于热态（重写约 $${(bd.prune_bust_cost_usd || 0).toFixed(3)}，建议等缓存过期或剩余超过 ${bd.prune_breakeven_turns} 轮再裁剪）。`)
+            : "";
+          const maskBtn = button(tr("Mask older observations", "遮蔽历史输出"), async () => {
+            if (!await danger(tr("Mask older tool observations?", "遮蔽历史工具输出？"),
+              tr("Replaces raw tool outputs older than the 6 newest turns with compact 1-line pointers (full logs remain in log/outputs/).",
+                "将最近 6 条之前的原始工具输出替换为单行摘要（完整日志保留在 log/outputs/）。") + cacheWarning,
+              tr("Mask", "遮蔽"))) return;
+            const res = await post("context-mask", { session: sid, keep_recent: 6, min_chars: 400, confirm: true });
+            toast(res.masked_items
+              ? tr(`Masked ${res.masked_items} observations (${res.saved_chars.toLocaleString()} chars freed)`,
+                `已遮蔽 ${res.masked_items} 条输出（释放 ${res.saved_chars.toLocaleString()} 字符）`)
+              : tr("No older verbose observations to mask.", "没有可遮蔽的历史冗长输出。"));
+            renderBreakdown();
+          }, "quiet-btn");
+          const pruneBtn = button(tr("Prune bulky tool outputs", "裁剪冗长工具输出"), async () => {
+            if (!await danger(tr("Prune bulky tool outputs?", "裁剪冗长工具输出？"),
+              tr("Trims historical tool outputs over 4,000 characters while keeping the 4 newest turns untouched.",
+                "将裁剪超过 4,000 字符的历史工具输出，最近 4 条保持原样。") + cacheWarning, tr("Prune", "裁剪"))) return;
+            const res = await post("context-prune", { session: sid, max_chars: 4000, keep_recent: 4, confirm: true });
+            toast(res.pruned_items
+              ? tr(`Pruned ${res.pruned_items} outputs (${res.saved_chars.toLocaleString()} chars saved)`,
+                `已裁剪 ${res.pruned_items} 条输出（释放 ${res.saved_chars.toLocaleString()} 字符）`)
+              : tr("No bulky historical tool outputs found.", "没有需要裁剪的冗长历史输出。"));
+            renderBreakdown();
+          }, "quiet-btn");
+          const handoffBtn = button(tr("Copy handoff brief", "复制交接摘要"), async () => {
+            const res = await post("context-handoff", { session: sid, focus: focusInput.value });
+            await copy(res.markdown || "");
+            toast(tr("Handoff brief copied to clipboard", "交接摘要已复制到剪贴板"));
+          }, "quiet-btn");
+          const refreshBtn = button(tr("Refresh", "刷新"), () => renderBreakdown(), "quiet-btn");
+          const panel = el("div", "ctx-panel");
+          panel.append(
+            heading(tr("Context window breakdown", "上下文窗口明细"), refreshBtn),
+            bar, summary,
+            card(tr("Manual context actions", "手动上下文操作"),
+              tr("Inspect prefix cache economics, mask/prune bulky logs, or copy a structured checkpoint — never runs without your click.",
+                "查看前缀缓存收益、遮蔽/裁剪冗长日志或导出交接摘要——仅在你手动点击时执行。"),
+              focusInput),
+            actions("", maskBtn, pruneBtn, handoffBtn),
+          );
+          breakdownSlot.replaceChildren(panel);
+        } catch (err) {
+          if (active(body)) breakdownSlot.replaceChildren(text(err.message, "wb-error"));
+        }
+      };
       const draw = () => {
         const current = scope === "current";
         const saved = current ? view.state.compaction || {} : defaults;
@@ -1263,6 +1404,8 @@
           }
         }, "ink");
         body.replaceChildren(
+          breakdownSlot,
+          el("h3", "", tr("Rolling summary settings", "滚动摘要设置")),
           card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
             + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
             + "上下文。开启：上下文将满时总结较早消息，并归档原文。"), toggle(enabled, (on) => {
@@ -1275,6 +1418,7 @@
             + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
       };
       draw();
+      renderBreakdown();
     },
     // Models, as a newcomer meets it: what new conversations will use and whether it works, the connections as
     // rows that open in place (model from a list, effort from three steps, the key pasted where it is missing),
@@ -1297,12 +1441,27 @@
           selected: (id) => { modelsView.advanced = id; options.selected?.(id); } });
         return;
       }
-      let data = await request("connections");
+      let data = connectionsCache;
+      if (!data) {
+        data = await request("connections");
+        connectionsCache = data;
+      } else {
+        // Stale-while-revalidate: draw cached connections in <2ms, refresh quietly only when not editing a form.
+        request("connections").then((fresh) => {
+          const changed = JSON.stringify(fresh) !== JSON.stringify(connectionsCache);
+          connectionsCache = fresh;
+          const typing = body.contains(document.activeElement)
+            && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+          if (changed && active(body) && !modelsView.adding && !typing) { data = fresh; draw(); }
+        }).catch(() => {});
+      }
       if (!active(body)) return;
       body.classList.add("models-simple");
+      const localPresets = ["unsloth", "ollama", "lmstudio", "vllm", "llamacpp"];
+      const localIds = [...localPresets, "custom"];
       const ordered = [...data.presets.filter((p) => p.id === "chatgpt"),
-        ...data.presets.filter((p) => !["chatgpt", "custom", "ollama", "lmstudio"].includes(p.id)),
-        ...["ollama", "lmstudio", "custom"].map((id) => data.presets.find((p) => p.id === id)).filter(Boolean)];
+        ...data.presets.filter((p) => p.id !== "chatgpt" && !localIds.includes(p.id)),
+        ...localIds.map((id) => data.presets.find((p) => p.id === id)).filter(Boolean)];
       // the service a connection is to; none for a gateway, which routes each model where its name says, whatever
       // the endpoint left beside it
       const serviceOf = (p) => p.config.gateway ? null : data.presets.find((x) => x.name === p.name)
@@ -1328,6 +1487,7 @@
         await loadOverview();
         if (!view.session) { view.models = null; drawModel(); }
         data = await request("connections");
+        connectionsCache = data;
         if (active(body)) draw();
       };
       const draw = () => {
@@ -1389,6 +1549,7 @@
             await post("connection", { id: p.id, operation: "activate" });
             await loadOverview();
             data = await request("connections");
+            connectionsCache = data;
             if (active(body)) draw();
             toast(tr(`New conversations will use ${p.name}`, `新会话将使用 ${p.name}`));
           });
@@ -1544,6 +1705,7 @@
           view.models = null;              // the composer's next open starts from the new list, not the old one
           if (!view.session) drawModel();
           data = await request("connections");
+          connectionsCache = data;
           modelListDrafts.delete(p.id);
           if (active(body)) draw();
           toast(tr("Model list saved", "模型列表已保存"));
@@ -1554,6 +1716,7 @@
           view.models = null;
           if (!view.session) drawModel();
           data = await request("connections");
+          connectionsCache = data;
           modelListDrafts.delete(p.id);
           if (active(body)) draw();
           toast(tr("Saved list removed; pickers ask the service again",
@@ -1708,7 +1871,8 @@
             tile.dataset.service = preset.id;
             const hint = preset.id === "copilot" ? tr("Your Copilot subscription, official SDK", "Copilot 订阅，官方 SDK")
               : preset.id === "chatgpt" ? tr("Your ChatGPT plan, no key", "用 ChatGPT 订阅，无需密钥")
-              : ["ollama", "lmstudio"].includes(preset.id) ? tr("Runs on this computer", "在本机运行")
+              : preset.id === "unsloth" ? tr("Runs on this computer · API key", "在本机运行 · API 密钥")
+              : localPresets.includes(preset.id) ? tr("Runs on this computer", "在本机运行")
                 : preset.id === "custom" ? tr("Any compatible endpoint", "任意兼容接口")
                   : preset.config.auth === "google" ? tr("Google Cloud sign-in, no key", "Google Cloud 登录，无需密钥")
                     : tr("API key", "API 密钥");
@@ -1724,6 +1888,7 @@
           return nodes;
         }
         const preset = data.presets.find((p) => p.id === modelsView.adding);
+        if (!preset) { modelsView.adding = "pick"; return adding(); }
         const back = button(tr("Other services", "选择其他服务"), () => { modelsView.adding = "pick"; draw(); },
           "quiet-btn back-link");
         back.prepend(icon("back"));
@@ -1748,8 +1913,8 @@
             });
           speaks.querySelectorAll("button").forEach((b, i) => { b.dataset.value = ["openai-chat", "anthropic"][i]; });
           rows.push(card(tr("Speaks", "接口类型"), "", speaks));
-        } else if (config.auth === "none") {
-          fieldsOf.api_base = textBox(config.api_base || "", "url", "http://localhost…");
+        } else if (config.auth === "none" || localPresets.includes(preset.id)) {
+          fieldsOf.api_base = textBox(config.api_base || "", "url", "http://127.0.0.1…");
           fieldsOf.api_base.setAttribute("aria-label", tr("Address", "地址"));
           rows.push(card(tr("Address", "地址"), tr("Where it runs on this computer.", "它在本机运行的地址。"),
             fieldsOf.api_base));
@@ -1791,50 +1956,61 @@
         let asDefault = true;
         rows.push(card(tr("Use for new conversations", "用于新会话"), "", toggle(true, (on) => { asDefault = on; },
           tr("Use for new conversations", "用于新会话"))));
-        nodes.push(...rows);
+        const errorNote = el("p", "lede warn");
+        errorNote.hidden = true;
+        nodes.push(...rows, errorNote);
         const unique = (n) => {
           const taken = new Set(data.items.map((p) => p.name));
           if (!taken.has(n)) return n;
           for (let i = 2; ; i++) if (!taken.has(`${n} ${i}`)) return `${n} ${i}`;
         };
         const create = async () => {
-          for (const [k, node] of Object.entries(fieldsOf)) config[k] = node.value.trim() || config[k] || null;
-          if (places.length) {
-            let address = preset.address;
-            for (const { place, spec, title, box } of places) {
-              const value = box.value.trim();
-              if (!new RegExp(`^(?:${spec.pattern})$`).test(value)) throw new Error(tr(`Enter ${spec.what}.`,
-                `请填写有效的${title}。`));
-              address = address.replace(`{${place}}`, value);
+          errorNote.hidden = true;
+          errorNote.textContent = "";
+          try {
+            for (const [k, node] of Object.entries(fieldsOf)) config[k] = node.value.trim() || config[k] || null;
+            if (places.length) {
+              let address = preset.address;
+              for (const { place, spec, title, box } of places) {
+                const value = box.value.trim();
+                if (!new RegExp(`^(?:${spec.pattern})$`).test(value)) throw new Error(tr(`Enter ${spec.what}.`,
+                  `请填写有效的${title}。`));
+                address = address.replace(`{${place}}`, value);
+              }
+              config.api_base = address;
             }
-            config.api_base = address;
+            if (deployment) {
+              if (!deployment.value.trim()) throw new Error(tr("Enter the deployment's name.", "请填写部署名。"));
+              config.model = deployment.value.trim();
+            }
+            if (preset.id === "custom" && !config.api_base) throw new Error(tr("Enter the service's address.",
+              "请填写服务地址。"));
+            if (preset.id === "custom") config.auth = key.value.trim() ? "api_key" : "none";
+            // a connection to this service that never worked (a new install's own) is finished, not doubled
+            const unfinished = preset.id !== "custom" && data.items.find((p) => serviceOf(p)?.id === preset.id
+              && !p.credential?.ready);
+            // a local server or a custom endpoint has no model anyone could name in advance: it is saved first, and
+            // made the default once a model is chosen from what it lists
+            const later = asDefault && !config.model && [...localPresets, "custom"].includes(preset.id);
+            const result = await post("connection", unfinished
+              ? { id: unfinished.id, name: unfinished.name, config: { ...unfinished.config, ...config },
+                key: key.value.trim() || null, default: asDefault && !later }
+              : { name: unique(named.value.trim() || name || "Custom"), config, key: key.value.trim() || null,
+                default: asDefault && !later });
+            if (later) modelsView.pendingDefault = result?.id;
+            await loadOverview();
+            if (!view.session) { view.models = null; drawModel(); }
+            data = await request("connections");
+            connectionsCache = data;
+            modelsView.adding = null;
+            modelsView.open = result?.id || null;
+            if (active(body)) draw();
+            toast(tr("Connection added", "连接已添加"));
+          } catch (err) {
+            errorNote.textContent = err?.message || String(err);
+            errorNote.hidden = false;
+            throw err;
           }
-          if (deployment) {
-            if (!deployment.value.trim()) throw new Error(tr("Enter the deployment's name.", "请填写部署名。"));
-            config.model = deployment.value.trim();
-          }
-          if (preset.id === "custom" && !config.api_base) throw new Error(tr("Enter the service's address.",
-            "请填写服务地址。"));
-          if (preset.id === "custom") config.auth = key.value.trim() ? "api_key" : "none";
-          // a connection to this service that never worked (a new install's own) is finished, not doubled
-          const unfinished = preset.id !== "custom" && data.items.find((p) => serviceOf(p)?.id === preset.id
-            && !p.credential?.ready);
-          // a local server or a custom endpoint has no model anyone could name in advance: it is saved first, and
-          // made the default once a model is chosen from what it lists
-          const later = asDefault && !config.model && ["ollama", "lmstudio", "custom"].includes(preset.id);
-          const result = await post("connection", unfinished
-            ? { id: unfinished.id, name: unfinished.name, config: { ...unfinished.config, ...config },
-              key: key.value.trim() || null, default: asDefault && !later }
-            : { name: unique(named.value.trim() || name || "Custom"), config, key: key.value.trim() || null,
-              default: asDefault && !later });
-          if (later) modelsView.pendingDefault = result?.id;
-          await loadOverview();
-          if (!view.session) { view.models = null; drawModel(); }
-          data = await request("connections");
-          modelsView.adding = null;
-          modelsView.open = result?.id || null;
-          if (active(body)) draw();
-          toast(tr("Connection added", "连接已添加"));
         };
         if (preset.id === "copilot") {
           const ready = data.items.some((p) => p.config.provider === "copilot" && p.credential?.ready);
@@ -1935,7 +2111,23 @@
         actions(tr("New conversations use these.", "新会话使用这些设置。"), save)));
     },
     async connections(body, sid, options = {}) {
-      let data = await request("connections");
+      let data = connectionsCache;
+      if (!data) {
+        data = await request("connections");
+        connectionsCache = data;
+      } else {
+        // Stale-while-revalidate: draw cached connections in <2ms, refresh quietly only when not dirty.
+        request("connections").then((fresh) => {
+          const changed = JSON.stringify(fresh) !== JSON.stringify(connectionsCache);
+          connectionsCache = fresh;
+          if (changed && active(body) && !dirty && selected) {
+            data = fresh;
+            const nextSelected = data.items.find((p) => p.id === selected.id)
+              || data.items.find((p) => p.id === data.active);
+            if (nextSelected) redraw(nextSelected);
+          }
+        }).catch(() => {});
+      }
       if (!active(body)) return;
       let selected = data.items.find((p) => p.id === options.connectionId)
         || data.items.find((p) => p.id === data.active);
@@ -1947,6 +2139,7 @@
         if (options.saved) await options.saved();
         else {
           data = await request("connections");
+          connectionsCache = data;
           if (active(body)) await redraw(data.items.find((p) => p.id === id)
             || data.items.find((p) => p.id === data.active));
         }
@@ -2541,15 +2734,47 @@
       const themeNow = ["light", "dark"].includes(document.documentElement.dataset.theme)
         ? document.documentElement.dataset.theme : "system";
       const change = (key, v) => { prefs[key] = v; keep("freehand.appearance", prefs); applyAppearance(); };
-      const font = select([["system", tr("System", "系统")], ["serif", tr("Serif", "衬线")],
-        ["mono", tr("Monospace", "等宽")]], prefs.font, (v) => change("font", v));
+      const builtInFonts = [["system", tr("System", "系统")], ["serif", tr("Serif", "衬线")],
+        ["mono", tr("Monospace", "等宽")]];
+      const fallbackSystemFonts = ["Segoe UI", "Inter", "SF Pro Text", "Helvetica Neue", "Noto Sans",
+        "DejaVu Sans", "Ubuntu", "Roboto", "Georgia", "Cascadia Mono", "Consolas", "JetBrains Mono", "Fira Code"];
+      let installedFonts = fallbackSystemFonts;
+      if (desktop?.listFonts) {
+        try {
+          const fromOs = await desktop.listFonts();
+          if (Array.isArray(fromOs) && fromOs.length) installedFonts = fromOs;
+        } catch { /* OS font enumeration unavailable or restricted; keep safe fallback list */ }
+      }
+      if (!active(body)) return;
+      const safeFontName = (name) => typeof name === "string" && name.trim().length > 0 && name.trim().length <= 64
+        && !/[;{}()'"\\<>`\r\n]/.test(name);
+      const uniqueFonts = [...new Set(installedFonts.map((f) => String(f || "").trim()).filter(safeFontName))];
+      if (prefs.font && !["system", "serif", "mono"].includes(prefs.font) && safeFontName(prefs.font)
+        && !uniqueFonts.includes(prefs.font)) {
+        uniqueFonts.unshift(prefs.font);
+      }
+      const fontOptions = [...builtInFonts, ...uniqueFonts.map((name) => [name, name])];
+      const font = select(fontOptions, prefs.font || "system", (v) => change("font", v));
       // a size to pick from a list, as in the system's own settings, not a number to type and check
       const px = Math.min(22, Math.max(12, Number(prefs.size) || 14));
       const sizes = [...new Set([12, 13, 14, 15, 16, 17, 18, 20, 22, px])].sort((a, b) => a - b);
       const fontSize = select(sizes.map((n) => [String(n), `${n} px`]), String(px), (v) => change("size", Number(v)));
-      const language = select([["en", "English"], ["zh", "简体中文"]], prefs.language, (v) => change("language", v));
-      font.setAttribute("aria-label", "Font"); fontSize.setAttribute("aria-label", "Font size");
-      language.setAttribute("aria-label", "Language");
+      const rawLocales = Array.isArray(window.freehandLocales) && window.freehandLocales.length
+        ? window.freehandLocales : [["en", "English"], ["zh", "简体中文"]];
+      const localeOptions = rawLocales
+        .map((item) => Array.isArray(item) ? [String(item[0] || ""), String(item[1] || "")]
+          : [String(item?.code || ""), String(item?.label || "")])
+        .filter(([code, name]) => Boolean(code && name));
+      const activeLang = localeOptions.some(([code]) => code === prefs.language) ? prefs.language : "en";
+      const language = select(localeOptions, activeLang, (v) => {
+        change("language", v);
+        if (active(body)) panels.appearance(body);
+      });
+      font.dataset.noI18n = "1";
+      language.dataset.noI18n = "1";
+      font.setAttribute("aria-label", tr("Font", "字体"));
+      fontSize.setAttribute("aria-label", tr("Font size", "字号"));
+      language.setAttribute("aria-label", tr("Language", "语言"));
       body.append(el("h3", "", tr("Appearance", "外观")),
         card(tr("Theme", "主题"), tr("System follows your computer's light or dark setting",
           "“系统”跟随电脑的浅色或深色设置"), seg([["system", tr("System", "系统"), "monitor"],
@@ -2557,14 +2782,14 @@
           applyTheme(choice);                           // at once, before the server has it
           try { await api("/api/settings", { key: "web_theme", value: choice, ...locationBody() }); }
           catch (err) { toast(err.message); }
-          if (active(body)) open("appearance");
+          if (active(body)) panels.appearance(body);
         })),
         card(tr("Density", "密度"), tr("Room between lines of lists and messages", "列表与消息的间距"),
           seg([["comfortable", tr("Comfortable", "舒适")], ["compact", tr("Compact", "紧凑")]], prefs.density,
-            (v) => { change("density", v); open("appearance"); })),
+            (v) => { change("density", v); if (active(body)) panels.appearance(body); })),
         el("h3", "", tr("Text", "文字")),
-        card(tr("Font", "字体"), tr("Of conversations and the message box", "用于对话与输入框"), font),
-        card(tr("Font size", "字号"), "", fontSize),
+        card(tr("Font", "字体"), tr("System or installed font used across the interface", "界面与对话使用的系统或已安装字体"), font),
+        card(tr("Font size", "字号"), tr("Applies immediately across conversations and settings", "立即应用于对话和设置界面"), fontSize),
         el("h3", "", tr("Language", "语言")),
         card(tr("Language", "语言"), tr("Of Freehand's own words; the model answers in yours", "界面语言；模型会用你的语言回答"),
           language));
@@ -2572,41 +2797,85 @@
     async shortcuts(body) {
       body.replaceChildren();
       const bindings = recall("freehand.keybindings", {});
+      let cancelActiveRecord = null;
+      const stopRecording = () => {
+        if (cancelActiveRecord) {
+          const fn = cancelActiveRecord;
+          cancelActiveRecord = null;
+          fn();
+        }
+      };
+      const settingsDialog = body.closest("dialog");
+      if (settingsDialog) settingsDialog.addEventListener("close", stopRecording, { once: true });
       for (const [id, fallback] of Object.entries(defaultKeys)) {
         const title = { new: tr("New conversation", "新建会话"), switcher: tr("Go anywhere", "快速跳转"),
           settings: tr("Settings", "设置"), sidebar: tr("Show or hide the sidebar", "显示或隐藏侧边栏"),
           terminal: tr("Terminal", "终端"), panel: tr("Side panel", "侧边面板"), files: tr("Files", "文件"),
           git: "Git", tasks: tr("Activity", "活动"), health: tr("About", "关于") }[id] || label(id);
         const bind = button(pretty(bindings[id] || fallback), () => {
+          stopRecording();
           bind.textContent = tr("Press keys…", "请按键…");
           bind.classList.add("recording");
           recordingKey = true;
-          const capture = (e) => {
-            e.preventDefault(); e.stopImmediatePropagation();
-            if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
+          const finish = () => {
             document.removeEventListener("keydown", capture, true);
             recordingKey = false;
             bind.classList.remove("recording");
+            if (cancelActiveRecord === cancel) cancelActiveRecord = null;
+          };
+          const cancel = () => {
+            finish();
+            if (active(body)) bind.textContent = pretty(bindings[id] || fallback);
+          };
+          const capture = (e) => {
+            e.preventDefault(); e.stopImmediatePropagation();
+            if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
+            finish();
             if (!active(body)) return;
             if (e.key === "Escape") { bind.textContent = pretty(bindings[id] || fallback); return; }
             const combo = chord(e);
-            if (!(e.altKey || e.ctrlKey || e.metaKey) || e.key.length !== 1
-              || ["Mod+Q", "Mod+W", "Mod+R", "Mod+L", "Mod+T", "Mod+C", "Mod+V", "Mod+X", "Mod+Z", "Mod+A"]
-                .includes(combo)
+            const isFunctionKey = /^F([1-9]|1[0-2])$/.test(e.key);
+            const hasModifier = e.altKey || e.ctrlKey || e.metaKey;
+            const validKey = isFunctionKey || (hasModifier && e.key.length === 1);
+            const reserved = ["Mod+Q", "Mod+W", "Mod+R", "Mod+L", "Mod+T", "Mod+C", "Mod+V", "Mod+X", "Mod+Z", "Mod+A"];
+            if (!validKey || reserved.includes(combo)
               || Object.entries({ ...defaultKeys, ...bindings }).some(([k, v]) => k !== id && v === combo)) {
-              toast("Choose a unique modified shortcut. Editing and system shortcuts are reserved.");
+              toast(tr("Choose a unique modified shortcut or F1-F12. Editing and system shortcuts are reserved.",
+                "请选择不重复的组合键或 F1-F12。编辑和系统快捷键不可覆盖。"));
               bind.textContent = pretty(bindings[id] || fallback); return;
             }
-            bindings[id] = combo; keep("freehand.keybindings", bindings); bind.textContent = pretty(combo); syncKeys();
+            bindings[id] = combo;
+            keep("freehand.keybindings", bindings);
+            bind.dataset.combo = combo;
+            bind.textContent = pretty(combo);
+            syncKeys();
+            toast(tr("Shortcut updated", "快捷键已更新"));
           };
+          cancelActiveRecord = cancel;
           document.addEventListener("keydown", capture, true);
         }, "keys-button");
         bind.dataset.combo = bindings[id] || fallback;
         bind.title = tr("Choose, then press the new keys. Esc keeps this one.", "点击后按下新的组合键，Esc 保持不变。");
-        body.append(card(title, "", bind));
+        const rowControls = el("span", "section-tools");
+        rowControls.append(bind);
+        if (bindings[id] && bindings[id] !== fallback) {
+          rowControls.append(button(tr("Reset", "重置"), () => {
+            stopRecording();
+            delete bindings[id];
+            keep("freehand.keybindings", bindings);
+            syncKeys();
+            panels.shortcuts(body);
+          }, "quiet-btn"));
+        }
+        body.append(card(title, "", rowControls));
       }
-      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => { keep("freehand.keybindings", {});
-        syncKeys(); open("shortcuts"); }, "quiet-btn")));
+      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => {
+        stopRecording();
+        keep("freehand.keybindings", {});
+        syncKeys();
+        panels.shortcuts(body);
+        toast(tr("Shortcuts restored to defaults", "已恢复默认快捷键"));
+      }, "quiet-btn")));
     },
     async health(body) {
       const data = await request("health");
@@ -2635,7 +2904,11 @@
         }
       })));
       if (desktop?.checkUpdates) help.push(card(tr("Updates", "更新"), "", button(tr("Check for updates", "检查更新"),
-        async () => { const result = await desktop.checkUpdates(); toast(result.message); })));
+        async () => {
+          const result = await desktop.checkUpdates();
+          const msg = typeof result === "string" ? result : (result?.message || tr("Checked for updates", "已检查更新"));
+          toast(msg);
+        })));
       const config = card(tr("Configuration", "配置"), data.config_ok ? "" : data.config_error,
         value(data.config_ok ? tr("Valid", "有效") : tr("Invalid", "无效")));
       if (!data.config_ok) config.append(button(tr("Back up and reset…", "备份并重置…"), async () => {
@@ -2660,8 +2933,9 @@
   };
 
   function chord(e) {
-    const key = /^Key[A-Z]$/.test(e.code || "") ? e.code.slice(3)
-      : /^Digit[0-9]$/.test(e.code || "") ? e.code.slice(5) : e.key.toUpperCase();
+    const key = /^F([1-9]|1[0-2])$/.test(e.key || "") ? e.key
+      : /^Key[A-Z]$/.test(e.code || "") ? e.code.slice(3)
+      : /^Digit[0-9]$/.test(e.code || "") ? e.code.slice(5) : (e.key || "").toUpperCase();
     return [(e.ctrlKey || e.metaKey) ? "Mod" : "", e.altKey ? "Alt" : "", e.shiftKey ? "Shift" : "", key]
       .filter(Boolean).join("+");
   }
@@ -2673,26 +2947,48 @@
     if (event.target.closest?.(".termdock") && !(found && ["terminal", "panel"].includes(found[0]))) return;
     if (found) {
       event.preventDefault(); event.stopImmediatePropagation();
-      const actions = { new: clearSession, switcher: commandPalette, settings: openSettings, sidebar: toggleSide,
-        terminal: () => window.freehandPanels?.terminal.toggle(), panel: () => window.freehandPanels?.togglePanel() };
+      const actions = { new: clearSession, switcher: commandPalette, settings: () => openSettings(),
+        sidebar: toggleSide, terminal: () => window.freehandPanels?.terminal.toggle(),
+        panel: () => window.freehandPanels?.togglePanel() };
       if (actions[found[0]]) actions[found[0]](); else open(found[0]);
     } else if (Object.values(defaultKeys).includes(combo)) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);
   function applyAppearance() {
-    document.documentElement.lang = prefs.language === "zh" ? "zh-CN" : "en";
-    document.documentElement.dataset.density = prefs.density;
-    document.documentElement.dataset.font = prefs.font;
-    document.documentElement.style.setProperty("--user-font-size", `${prefs.size || 14}px`);
-    const translations = { "#new span": ["New conversation", "新建会话"], "#settings span": ["Settings", "设置"],
-      "#conversations-heading": ["Conversations", "会话"], "#projects-heading": ["Projects", "项目"] };
-    for (const [selector, labels] of Object.entries(translations)) {
-      const node = document.querySelector(selector); if (node) node.textContent = tr(...labels);
+    const root = document.documentElement;
+    const langCode = prefs.language || "en";
+    if (window.freehandLanguage) window.freehandLanguage(langCode);
+    else root.lang = langCode === "zh" ? "zh-CN" : langCode;
+    root.dataset.density = prefs.density || "comfortable";
+    const fontChoice = String(prefs.font || "system").trim();
+    if (["system", "serif", "mono"].includes(fontChoice)) {
+      root.dataset.font = fontChoice;
+      delete root.dataset.fontCustom;
+      root.style.removeProperty("--user-font-family");
+    } else if (fontChoice.length <= 64 && !/[;{}()'"\\<>`\r\n]/.test(fontChoice)) {
+      root.dataset.font = "custom";
+      root.dataset.fontCustom = "1";
+      root.style.setProperty("--user-font-family", `"${fontChoice}", var(--sans)`);
+    } else {
+      root.dataset.font = "system";
+      delete root.dataset.fontCustom;
+      root.style.removeProperty("--user-font-family");
     }
-    input.placeholder = tr("Ask anything, or describe a task", "问个问题，或描述你想完成的任务");
-    if (!view.state?.title && !$("title").isContentEditable) $("title").textContent = tr("New conversation", "新建会话");
-    window.freehandLanguage?.(prefs.language);
+    const clampedPx = Math.min(22, Math.max(12, Number(prefs.size) || 14));
+    root.style.setProperty("--user-font-size", `${clampedPx}px`);
+    root.style.setProperty("--user-font-scale", String(clampedPx / 14));
+    const translations = { "#new span": "New conversation", "#settings span": "Settings",
+      "#conversations-heading": "Conversations", "#projects-heading": "Projects" };
+    for (const [selector, baseLabel] of Object.entries(translations)) {
+      const node = document.querySelector(selector);
+      if (node && langCode === "en") node.textContent = baseLabel;
+    }
+    if (langCode === "en") {
+      input.placeholder = "Ask anything, or describe a task";
+      if (!view.state?.title && !$("title").isContentEditable) $("title").textContent = "New conversation";
+    }
+    window.freehandLanguage?.(langCode);
   }
   const inbox = $("inbox");
   inbox.prepend(activityGlyph());
@@ -2711,6 +3007,7 @@
   });
   // Settings opening anew: Models starts from its overview, or from adding *adding* when a page asked for that
   const resetModels = (adding = null) => {
+    connectionsCache = null;
     for (const key of Object.keys(modelsView)) delete modelsView[key];
     if (adding === "advanced") modelsView.advanced = "active";     // the default connection's full editor
     else if (adding) modelsView.adding = adding;
@@ -2720,6 +3017,301 @@
       label: label(s[0]), detail: settingsTab[s[0]] ? tr("Settings", "设置") : tr("Side panel", "侧边面板"),
       run: () => open(s[0]),
     })) };
+
+  // Live top-bar Context & Prefix Cache Ring Pill + Popover (C99 Native ABI + Offline SSD Stack).
+  (() => {
+    const pill = $("ctx-pill");
+    const popover = $("ctx-popover");
+    if (!pill || !popover) return;
+    let lastData = null;
+    let refreshTimer = null;
+    let focusDraft = "";
+    const shortTok = (n) => {
+      const value = Number(n || 0);
+      if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+      if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
+      return String(Math.round(value));
+    };
+    const fmtTtl = (seconds) => {
+      const sec = Math.max(0, Math.round(Number(seconds || 0)));
+      if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+      if (sec >= 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+      return `${sec}s`;
+    };
+    const closePopover = () => {
+      popover.hidden = true;
+      pill.setAttribute("aria-expanded", "false");
+    };
+    const drawPill = (data) => {
+      if (!view.session || !data?.breakdown) {
+        pill.hidden = true;
+        closePopover();
+        return;
+      }
+      const bd = data.breakdown;
+      const hasWindow = Number(bd.window_tokens || 0) > 0;
+      const pct = hasWindow
+        ? Math.min(100, Math.max(0, Number(bd.effective_used_percent || bd.used_percent || 0)))
+        : 35;
+      const radius = 6.5;
+      const circumference = 2 * Math.PI * radius;
+      const dashOffset = circumference * (1 - pct / 100);
+      const rot = String(bd.rot_risk_level || "clean");
+      const isHot = bd.cache_state === "hot";
+      const usedLabel = shortTok(bd.used_tokens);
+      const winLabel = hasWindow ? shortTok(bd.effective_window_tokens || bd.window_tokens) : "";
+      pill.classList.remove("rot-clean", "rot-watch", "rot-high", "win-unset");
+      pill.classList.add(`rot-${rot}`);
+      if (!hasWindow) pill.classList.add("win-unset");
+      pill.hidden = false;
+      pill.title = `${bd.used_tokens.toLocaleString()} tokens`
+        + (hasWindow
+          ? ` / ${bd.window_tokens.toLocaleString()} (${bd.used_percent}%)`
+          : " · Context window unset (set in Settings → Models)")
+        + ` · Cache ${isHot ? "HOT" : "COLD"} · Engine: ${bd.core_engine || "python-fallback"}`;
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "ctx-pill-ring");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("aria-hidden", "true");
+      const track = document.createElementNS(svgNS, "circle");
+      track.setAttribute("class", "ctx-pill-track");
+      track.setAttribute("cx", "8");
+      track.setAttribute("cy", "8");
+      track.setAttribute("r", String(radius));
+      const arc = document.createElementNS(svgNS, "circle");
+      arc.setAttribute("class", "ctx-pill-arc");
+      arc.setAttribute("cx", "8");
+      arc.setAttribute("cy", "8");
+      arc.setAttribute("r", String(radius));
+      arc.setAttribute("stroke-dasharray", circumference.toFixed(2));
+      arc.setAttribute("stroke-dashoffset", dashOffset.toFixed(2));
+      svg.append(track, arc);
+      const readout = el("span", "", winLabel ? `${usedLabel} / ${winLabel}` : usedLabel);
+      const cacheTag = el("span", `ctx-pill-tag ${isHot ? "hot" : "cold"}`, isHot ? "HOT" : "COLD");
+      pill.replaceChildren(svg, readout, cacheTag);
+    };
+    const updateConfig = async (key, value, warnOnHot = false) => {
+      if (!view.session) return;
+      if (warnOnHot && lastData?.breakdown?.cache_state === "hot") {
+        toast(tr("Heads up: changing thinking history while HOT invalidates the active GPU prefix cache.",
+          "注意：在缓存为 HOT 时更改思考历史会使当前前缀缓存失效。"));
+      }
+      await api("POST", `/api/sessions/${view.session}/config`, { key, value });
+      await refresh(true);
+    };
+    const drawPopover = (data) => {
+      if (!data?.breakdown) return;
+      const bd = data.breakdown;
+      const sid = view.session;
+      const hasWindow = Number(bd.window_tokens || 0) > 0;
+      const denom = Math.max(1, Number(bd.window_tokens || bd.used_tokens || 1));
+      const segPct = (tok) => `${Math.min(100, (Number(tok || 0) * 100) / denom).toFixed(2)}%`;
+      const rot = String(bd.rot_risk_level || "clean");
+      const rotText = rot === "high" ? "Rot risk" : rot === "watch" ? "Watch" : "Clean";
+      const engineLabel = bd.core_engine === "c99-native" ? "C99 Native" : "Python";
+      const isHot = bd.cache_state === "hot";
+      const head = el("div", "ctx-pop-head");
+      const titleBox = el("div", "ctx-pop-title", "Context");
+      const engineBadge = el("span", `ctx-badge ctx-has-tip ${bd.core_engine === "c99-native" ? "native" : ""}`,
+        engineLabel);
+      engineBadge.title = bd.core_engine === "c99-native"
+        ? "Powered by compiled ISO C99 shared library (freehand_core.dll) via ABI v1."
+        : "Running in pure-Python standard-library fallback mode.";
+      const rotBadge = el("span", `ctx-badge ctx-has-tip rot-${rot}`,
+        `${rotText} · ${bd.noise_ratio_pct ?? 0}% noise`);
+      rotBadge.title = "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.";
+      titleBox.append(engineBadge);
+      head.append(titleBox, rotBadge);
+
+      const meter = el("div", "ctx-pop-meter");
+      const pctText = el("span", "ctx-pop-pct ctx-has-tip", hasWindow ? `${bd.used_percent ?? 0}%` : "Window unset");
+      pctText.title = hasWindow
+        ? `Used ${bd.used_tokens.toLocaleString()} of ${bd.window_tokens.toLocaleString()} nominal window tokens (${bd.effective_used_percent ?? 0}% of effective cap).`
+        : "This model did not report a context window size. Set Override context_window in Settings → Models to enable % metering.";
+      const tokText = el("span", "ctx-pop-note", hasWindow
+        ? `${shortTok(bd.used_tokens)} / ${shortTok(bd.window_tokens)} (cap ${shortTok(bd.effective_window_tokens)})`
+        : `${shortTok(bd.used_tokens)} tokens`);
+      meter.append(pctText, tokText);
+
+      const bar = el("div", "ctx-pop-bar");
+      const mkSeg = (cls, tok, tip) => {
+        const s = el("span", `ctx-pop-seg ${cls}`);
+        s.style.width = segPct(tok);
+        s.title = `${tip}: ${Number(tok || 0).toLocaleString()} tokens`;
+        return s;
+      };
+      bar.append(
+        mkSeg("ctx-seg-sys", bd.system_tokens, "System prompt"),
+        mkSeg("ctx-seg-msg", bd.messages_tokens, "Messages"),
+        mkSeg("ctx-seg-tool", (bd.tool_calls_tokens || 0) + (bd.tool_outputs_tokens || 0), "Tools & outputs"),
+        mkSeg("ctx-seg-reason", bd.reasoning_tokens, "Reasoning"),
+      );
+
+      const grid = el("div", "ctx-pop-grid");
+      const addRow = (dotColor, k, v, tip) => {
+        const r = el("div", "ctx-pop-row");
+        if (tip) r.title = tip;
+        const left = el("span", `ctx-pop-key${tip ? " ctx-has-tip" : ""}`);
+        if (dotColor) {
+          const d = el("span", "ctx-dot");
+          d.style.background = dotColor;
+          left.append(d);
+        }
+        left.append(document.createTextNode(k));
+        r.append(left, el("span", "ctx-pop-val", v));
+        grid.append(r);
+      };
+      addRow("#8b5cf6", "System prompt", shortTok(bd.system_tokens),
+        `Static runtime prompt and bash tool schema (${Number(bd.system_tokens || 0).toLocaleString()} tokens). Pinned at stack index 0 for KV cache reuse.`);
+      addRow("#3b82f6", "Messages", shortTok(bd.messages_tokens),
+        `User and assistant conversation messages (${Number(bd.messages_tokens || 0).toLocaleString()} tokens).`);
+      addRow("#f59e0b", "Tools & outputs",
+        shortTok((bd.tool_calls_tokens || 0) + (bd.tool_outputs_tokens || 0)),
+        `Command calls (${Number(bd.tool_calls_tokens || 0).toLocaleString()}) plus cleaned tool outputs (${Number(bd.tool_outputs_tokens || 0).toLocaleString()} tokens).`);
+      addRow("#10b981", "Reasoning", shortTok(bd.reasoning_tokens),
+        `Model thinking traces retained in the transcript (${Number(bd.reasoning_tokens || 0).toLocaleString()} tokens).`);
+      if (hasWindow) {
+        addRow("var(--muted)", "Free headroom", shortTok(bd.free_tokens),
+          `Remaining tokens before hitting the model's nominal context window (${Number(bd.free_tokens || 0).toLocaleString()} tokens).`);
+      }
+
+      const capRow = el("div", "ctx-pop-ctrl");
+      const capLabel = el("span", "ctx-pop-key ctx-has-tip", "Effective cap");
+      capLabel.title = "Target working window cap (e.g., 40% like Claude Code) to reduce Context Rot and guide Smart Cold Reload.";
+      capRow.append(capLabel);
+      const capSel = el("select");
+      capSel.title = capLabel.title;
+      for (const [val, txt] of [[100, "100% Full"], [50, "50% Half"], [40, "40% Claude-Code"], [25, "25% Lean"]]) {
+        const opt = el("option", "", txt);
+        opt.value = String(val);
+        opt.selected = Number(bd.effective_cap_pct || 100) === val;
+        capSel.append(opt);
+      }
+      capSel.addEventListener("change", () => guard(() => updateConfig("effective_context_pct", Number(capSel.value)))());
+      capRow.append(capSel);
+
+      const cacheHead = el("div", "ctx-pop-section");
+      const cacheBadge = el("span", `ctx-pill-tag ctx-has-tip ${isHot ? "hot" : "cold"}`,
+        isHot ? `HOT · ${fmtTtl(bd.ttl_remaining_s)}` : "COLD · $0 bust");
+      cacheBadge.title = isHot
+        ? "Provider GPU KV prefix cache is HOT. Avoid mid-prefix edits until TTL expires or break-even is <= 4 turns."
+        : "Provider prefix cache is COLD or expired. Safe to run Smart Cold Reload, Mask, or Prune with $0 cache-bust penalty.";
+      cacheHead.append(el("span", "", "Prefix Cache & SSD Stack"), cacheBadge);
+
+      const cacheGrid = el("div", "ctx-pop-grid");
+      const addCacheRow = (k, v, tip) => {
+        const r = el("div", "ctx-pop-row");
+        if (tip) r.title = tip;
+        r.append(el("span", `ctx-pop-key${tip ? " ctx-has-tip" : ""}`, k), el("span", "ctx-pop-val", v));
+        cacheGrid.append(r);
+      };
+      addCacheRow("Cache hit rate", `${bd.cache_hit_pct ?? 0}% (${shortTok(bd.cached_tokens)} read)`,
+        "Share of prompt input tokens served directly from provider KV prefix cache instead of full prefill.");
+      addCacheRow("Cache writes / saved",
+        `${shortTok(bd.cache_write_tokens)} · $${Number(bd.cache_saved_usd || 0).toFixed(4)}`,
+        "Tokens written into prompt cache and estimated USD saved relative to uncached input token pricing.");
+      addCacheRow("Flat stack (SSD index)",
+        `${bd.stack_depth || 0} frames · ${bd.offline_stack_bytes ? size(bd.offline_stack_bytes) : "pending"}`,
+        "Checksummed FHCS v1 offline flat-stack index saved to .state/cache_stack.bin with 64-bit keyword Bloom filters per frame.");
+
+      const ttlRow = el("div", "ctx-pop-ctrl");
+      const ttlLabel = el("span", "ctx-pop-key ctx-has-tip", "Cache TTL");
+      ttlLabel.title = "Ephemeral prompt-cache lifetime: 5 min (1.25x write) for rapid turns, or 1 hour (2.0x write) for slower pauses.";
+      ttlRow.append(ttlLabel);
+      const ttlSel = el("select");
+      ttlSel.title = ttlLabel.title;
+      for (const [val, txt] of [["5m", "5 min (1.25x write)"], ["1h", "1 hour (2.0x write)"]]) {
+        const opt = el("option", "", txt);
+        opt.value = val;
+        opt.selected = String(bd.cache_ttl || "5m") === val;
+        ttlSel.append(opt);
+      }
+      ttlSel.addEventListener("change", () => guard(() => updateConfig("cache_ttl", ttlSel.value))());
+      ttlRow.append(ttlSel);
+
+      const thinkLabel = el("label", "ctx-pop-toggle");
+      thinkLabel.title = "Keep reasoning blocks in the sent prefix to maximize KV cache reuse; turning off saves tokens after COLD resets.";
+      thinkLabel.append(el("span", "ctx-pop-key ctx-has-tip", "Preserve thinking in prefix"));
+      const thinkBox = el("input");
+      thinkBox.type = "checkbox";
+      thinkBox.checked = bd.preserve_thinking !== false;
+      thinkBox.addEventListener("change", () => guard(() => updateConfig("keep_reasoning_items", thinkBox.checked, true))());
+      thinkLabel.append(thinkBox);
+
+      const focusInput = el("input", "ctx-pop-focus");
+      focusInput.type = "text";
+      focusInput.placeholder = "Focus keywords for Smart Cold Reload (optional)…";
+      focusInput.title = "Optional space-separated keywords matched against each frame's C99 64-bit Bloom signature during Smart Cold Reload.";
+      focusInput.value = focusDraft;
+      focusInput.addEventListener("input", () => { focusDraft = focusInput.value; });
+
+      const actions = el("div", "ctx-pop-actions");
+      const btnReload = button("Smart Cold Reload (SSD)", async () => {
+        const res = await post("context-smart-reload", { confirm: true, focus: focusDraft, keep_recent: 6 }, sid);
+        toast(res.offloaded_items
+          ? `Offloaded ${res.offloaded_items} items (${res.saved_chars.toLocaleString()} chars) to SSD pointers.`
+          : "Stack indexed on SSD; all frames already within budget.");
+        if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
+      }, "ink");
+      btnReload.title = "Persist full stack to SSD and offload unselected old bulky outputs to 1-line SSD pointers while keeping pinned base, keyword matches, and recent turns in order.";
+      const btnMask = button("Mask older outputs", async () => {
+        const res = await post("context-mask", { confirm: true, keep_recent: 6, min_chars: 400 }, sid);
+        toast(`Masked ${res.masked_items || 0} outputs (${(res.saved_chars || 0).toLocaleString()} chars saved).`);
+        if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
+      });
+      btnMask.title = "Replace bulky tool outputs older than the last 6 items with 1-line placeholders (raw output remains archived in log/outputs/).";
+      const btnPrune = button("Prune bulky", async () => {
+        const res = await post("context-prune", { confirm: true, max_chars: 4000, keep_recent: 4 }, sid);
+        toast(`Pruned ${res.pruned_items || 0} outputs.`);
+        if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
+      });
+      btnPrune.title = "Truncate oversized older tool outputs above 4,000 characters while keeping the last 4 turns intact.";
+      const btnSettings = button("Context settings…", () => { closePopover(); open("context"); });
+      btnSettings.title = "Open Settings → Context for full item inspection, handoff brief generation, and optional compaction settings.";
+      actions.append(btnReload, btnMask, btnPrune, btnSettings);
+
+      popover.replaceChildren(
+        head, meter, bar, grid, capRow,
+        el("div", "ctx-pop-sep"),
+        cacheHead, cacheGrid, ttlRow, thinkLabel,
+        el("div", "ctx-pop-sep"),
+        focusInput, actions,
+      );
+    };
+    const refresh = async (redrawOpen = false) => {
+      if (!view.session) { drawPill(null); return; }
+      try {
+        const data = await request("context-breakdown", {}, view.session);
+        lastData = data;
+        drawPill(data);
+        if (!popover.hidden || redrawOpen) drawPopover(data);
+      } catch {
+        // Ignore transient disconnect/session-switch races.
+      }
+    };
+    pill.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!popover.hidden) { closePopover(); return; }
+      popover.hidden = false;
+      pill.setAttribute("aria-expanded", "true");
+      if (lastData) drawPopover(lastData);
+      refresh(true);
+    });
+    document.addEventListener("click", (event) => {
+      if (!popover.hidden && !popover.contains(event.target) && !pill.contains(event.target)) closePopover();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !popover.hidden) closePopover();
+    });
+    addEventListener("freehand-state", () => {
+      clearTimeout(refreshTimer);
+      if (!view.session) { drawPill(null); return; }
+      refreshTimer = setTimeout(() => refresh(false), 250);
+    });
+    window.freehandContextPopover = { refresh, close: closePopover };
+  })();
+
   applyAppearance();
   syncKeys();
 })();

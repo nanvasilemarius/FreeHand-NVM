@@ -26,7 +26,7 @@
   <a href="https://trendshift.io/repositories/392718?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-392718" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/392718/weekly?language=Python" alt="microsoft%2FFreeHand | Trendshift" width="250" height="55"/></a>
 </p>
 
-**An agent harness that leaves the decisions to the model.**
+**An agent harness that leaves the decisions to the model — extended with a compiled ISO C99 native core, Windows WebView2 desktop shell, offline SSD flat-stack KV-cache engine, and Post-Quantum TLS hardening (v0.1.6, modified version by Nan Vasile-Marius).**
 
 Freehand gives a frontier model a runtime description of about 200 words, one `bash` tool, and control over its own
 context. Against Codex, Claude Code, Gemini CLI, OpenCode, Pi and DeepSeek Harness, on five benchmarks with three model
@@ -48,13 +48,26 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 
 ## News
 
+- **[2026.12 — v0.1.6 Modified Edition by Nan Vasile-Marius]** 🚀 Added native **Windows 10/11 ISO C99 + WebView2 desktop shell** (`Freehand.exe`, ~673 KB), compiled **`freehand_core.dll` ABI v1** (`ctypes` binding + pure-Python container fallback), **Offline SSD Flat-Stack Index (`FHCS` v1)** with **Smart Cold Reload**, **Context Rot** scoring & live top-bar Context/Cache Ring Popover, **Post-Quantum hybrid TLS 1.3**, **Unsloth Studio** & local LLM presets, **16-locale i18n** (with Arabic RTL), **MCP SSRF/rug-pull hardening**, and a **11-engine MISRA-C:2023 / NASA Power-of-10 static analysis suite** (0 errors).
 - **[2026.12]** 📄 Released the [Freehand paper](https://arxiv.org/abs/2612.02442) and open-sourced `freehand-ai` on [PyPI](https://pypi.org/project/freehand-ai/).
+
+## What's New in v0.1.6 (Modified Edition)
+
+| Area | Additions & Improvements |
+|---|---|
+| **Pure ISO C99 Native Desktop & Core ABI (`desktop/native/`)** | Modular cross-platform C99 core + Win32/WebView2 native shell (`Freehand.exe`) and compiled shared library (`freehand_core.dll` / `.so` / `.dylib`) bound directly into Python via stdlib `ctypes` (`src/freehand/runtime/native_core.py`). Zero heap allocation, zero banned libc, verified with **0 errors** across 10 active static analyzers (`freehand-safety-rules`, GCC strict/`-fanalyzer`/hardened, Clang SA/Tidy, Cppcheck, Flawfinder, Lizard, Semgrep). |
+| **Offline SSD Flat-Stack & Smart Cold Reload** | Deterministic bottom-to-top SHA-256 prefix chain + 64-bit FNV-1a keyword Bloom filter per frame persisted atomically to `<session>/.state/cache_stack.bin` (`FHCS` v1 with FNV-64 integrity checksum). Keeps the full prefix untouched while GPU cache is **HOT**; when **COLD**, human-triggered **Smart Cold Reload (SSD)** retains pinned base + keyword-relevant history + recent tail in strict ascending order inside your Effective Cap and offloads unselected bulky outputs to 1-line SSD pointers. |
+| **Live Top-Bar Context & Prefix Cache Ring Popover** | Always-accessible header pill (`#ctx-pill`) with SVG progress ring, `C99 Native` engine badge, Context Rot health indicator (`Clean` / `Watch` / `Rot risk` + noise %), **Effective Cap** (`100%` / `50%` / `40% Claude-Code` / `25%`), `HOT`/`COLD` TTL countdown (`5m` / `1h`), **Preserve thinking in prefix** toggle, hover tooltips on every metric/control, and 1-click **Smart Cold Reload (SSD)**, **Mask older outputs**, and **Prune bulky**. |
+| **Token & KV-Cache Cost Optimizations** | O(N) C99 ANSI/CR progress-bar cleaner (`strip_ansi_output: True`, preserving raw logs in `log/outputs/`), canonical sorted-key tool JSON, `prompt_cache_key` & rolling Anthropic `cache_control` (`5m`/`1h`) fixes, unified multi-vendor cache accounting (`cache_saved_usd`, hit %), and loopback-only local `llama.cpp` disk KV slot save/restore (`/slots/0?action=save\|restore`). |
+| **Models, Local Servers & Security Hardening** | Built-in presets for **Unsloth Studio** (`127.0.0.1:8888/v1`), Ollama, LM Studio, vLLM, llama.cpp, Hugging Face, Together, Fireworks, Cerebras, SambaNova, and OpenAI/Anthropic/Gemini/Vertex/Bedrock/Azure. Post-Quantum TLS 1.3 (`X25519MLKEM768` preference when OpenSSL 3.5+ supports it), atomic credential writes with CRLF/remote-HTTP blocking, MCP SSRF/redirect/env-isolation/16 MiB cap/rug-pull hashing, and C99 Usage protective barrier. |
+| **UI, Accessibility & 16-Locale i18n** | Live **Compact / Comfortable** density, overflow-safe proportional font scaling (`12px`–`22px`), native Win32 system font discovery (`EnumFontFamiliesExW`), theme-aware dropdowns, fixed keyboard shortcuts (`TranslateAcceleratorW`), and **16 locales** (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `ro`, `sv`, `el`, `zh`, `ja`, `id`, `hi`, `ar` with RTL). |
+| **Research Audit & Literature** | Independent technical audit of `arXiv:2612.02442` and 28 verified BibTeX references covering Context Rot, Lost in the Middle, CachedAttention, Mooncake, LMCache, Observation Masking, and Prefix-Cache economics in [RESEARCH_AUDIT_AND_REFERENCES.md](docs/research_article_that_come_with_this_software/RESEARCH_AUDIT_AND_REFERENCES.md) and [references.bib](docs/research_article_that_come_with_this_software/references.bib). |
 
 ## Install
 
-Supported platforms: **macOS and Linux**. The CLI and web interface also run in Linux under WSL2.
-**Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
-see [desktop/README.md](desktop/README.md) for build details.
+Supported platforms: **Windows 10/11 (native C99 + WebView2 desktop app & CLI/Web), macOS, and Linux** (plus WSL2).
+For Windows native C99 desktop + `freehand_core.dll` builds, run `powershell -ExecutionPolicy Bypass -File desktop/native/build.ps1 -Test`;
+see [desktop/README.md](desktop/README.md) for cross-platform build details.
 
 On macOS or Linux:
 
@@ -196,6 +209,7 @@ run the benchmarks with Freehand.
 | Amazon Bedrock | `freehand login bedrock` (Claude) or `freehand login bedrock-openai`, with a Bedrock API key and a region |
 | Azure OpenAI, Claude in Microsoft Foundry | `freehand login azure` or `freehand login azure-claude`, with an API key, the resource and the deployment |
 | Google Vertex AI | `pip install 'freehand-ai[vertex]'` and `gcloud auth application-default login`, then `freehand login vertex` (Gemini) or `freehand login vertex-claude`, with the project |
+| Local inference (Unsloth Studio, Ollama, LM Studio, vLLM, llama.cpp) | Add directly in **Settings → Models** (e.g. Unsloth Studio at `http://127.0.0.1:8888/v1` with `UNSLOTH_API_KEY`) or via `--provider openai-chat --api-base <url>` |
 | Any OpenAI-compatible Chat Completions API | `freehand --provider openai-chat --api-base <url> --api-key-env <VAR>` |
 | A gateway such as LiteLLM, for GPT, Claude and Gemini behind one key | [docs/gateway.md](docs/gateway.md) |
 

@@ -492,6 +492,24 @@
     "Nothing to commit": "没有可提交的内容", "Git actions": "Git 操作",
     "Close (Esc)": "关闭（Esc）", "Show": "显示", "Sort by": "排序",
     "View options and actions": "显示选项与操作", "Folder actions": "文件夹操作", "Filter this folder": "筛选当前文件夹",
+    "Context and prefix cache": "上下文与前缀缓存", "Context and cache analysis": "上下文与缓存分析",
+    "C99 Native": "C99 原生引擎", "Window unset": "未设置窗口", "System prompt": "系统提示",
+    "Messages": "消息", "Tools & outputs": "工具与输出", "Reasoning": "推理思考",
+    "Free headroom": "剩余空间", "Effective cap": "有效窗口上限",
+    "100% Full": "100% 完整", "50% Half": "50% 半窗", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% 精简",
+    "Prefix Cache & SSD Stack": "前缀缓存与离线栈", "Cache hit rate": "缓存命中率",
+    "Cache writes / saved": "缓存写入 / 节省", "Flat stack (SSD index)": "扁平栈（SSD 索引）",
+    "Cache TTL": "缓存有效期", "5 min (1.25x write)": "5 分钟（1.25x 写入）", "1 hour (2.0x write)": "1 小时（2.0x 写入）",
+    "Preserve thinking in prefix": "在前缀中保留思考",
+    "Focus keywords for Smart Cold Reload (optional)…": "智能冷重载关键词（可选）…",
+    "Smart Cold Reload (SSD)": "智能冷重载 (SSD)", "Mask older outputs": "屏蔽旧输出",
+    "Prune bulky": "裁剪冗长输出", "Context settings…": "上下文设置…",
+    "Start a new conversation": "新建会话", "Open Settings": "打开设置",
+    "Hide the sidebar": "隐藏侧栏", "Show sessions sidebar": "显示会话侧栏",
+    "Session menu": "会话菜单", "Close panel": "关闭面板", "Close find bar": "关闭查找栏",
+    "Previous match": "上一个匹配项", "Next match": "下一个匹配项",
+    "Scroll to the latest message": "滚动到最新消息", "Back to latest ↓": "回到最新 ↓",
+    "Pinned": "已置顶", "Model and reasoning effort": "模型与推理强度", "Send (Enter)": "发送（Enter）",
   });
   patterns.push(
     [/^(\d+)% left$/, "剩余 $1%"], [/^Resets in (.+)$/, "$1 后重置"], [/^(\d+)h limit$/, "$1 小时限额"],
@@ -515,14 +533,497 @@
     [/^Not written yet\. Write (.+) and the model reads it at the start of every conversation\.$/,
       "尚未创建。写好 $1 后，模型会在每个会话开始时读取。"],
   );
+  const LOCALE_LIST = [
+    ["en", "English"],
+    ["de", "Deutsch (EU)"], ["fr", "Français (EU)"], ["es", "Español (EU)"], ["it", "Italiano (EU)"],
+    ["pt", "Português (EU)"], ["nl", "Nederlands (EU)"], ["pl", "Polski (EU)"], ["ro", "Română (EU)"],
+    ["sv", "Svenska (EU)"], ["el", "Ελληνικά (EU)"],
+    ["zh", "简体中文"], ["ja", "日本語"], ["id", "Bahasa Indonesia"], ["hi", "हिन्दी (India)"], ["ar", "العربية"],
+  ];
+  const RTL_LOCALES = new Set(["ar"]);
+  const LOCALE_TAGS = {
+    en: "en", de: "de", fr: "fr", es: "es", it: "it", pt: "pt", nl: "nl", pl: "pl", ro: "ro", sv: "sv", el: "el",
+    zh: "zh-CN", ja: "ja", id: "id", hi: "hi", ar: "ar",
+  };
+  // Modular dictionaries for core UI chrome, tooltips, and Context/Cache Popover across all 14 EXTRA locales.
+  const EXTRA = {
+    de: {
+      "Settings": "Einstellungen", "General": "Allgemein", "Appearance": "Darstellung", "Theme": "Design",
+      "System": "System", "Light": "Hell", "Dark": "Dunkel", "Density": "Dichte", "Comfortable": "Komfortabel",
+      "Compact": "Kompakt", "Text": "Text", "Font": "Schriftart", "Font size": "Schriftgröße", "Language": "Sprache",
+      "Models": "Modelle", "Shortcuts": "Tastenkürzel", "Context": "Kontext", "Usage": "Nutzung",
+      "About": "Über", "Files": "Dateien", "Terminal": "Terminal", "Activity": "Aktivität", "Skills": "Fähigkeiten",
+      "MCP servers": "MCP-Server", "Health": "Systemzustand", "Spaces": "Arbeitsbereiche", "Trash": "Papierkorb",
+      "New conversation": "Neue Unterhaltung", "Conversations": "Unterhaltungen", "Projects": "Projekte",
+      "Pinned": "Angeheftet", "Search": "Suchen", "Cancel": "Abbrechen", "Save": "Speichern", "Close": "Schließen",
+      "Confirm": "Bestätigen", "Continue": "Weiter", "Refresh": "Aktualisieren", "Copy": "Kopieren", "Remove": "Entfernen",
+      "Restore defaults": "Standard wiederherstellen", "Reset shortcuts": "Tastenkürzel zurücksetzen",
+      "Ask anything, or describe a task": "Frag etwas oder beschreibe eine Aufgabe",
+      "Add a connection": "Verbindung hinzufügen", "Your connections": "Deine Verbindungen",
+      "Quick switcher": "Schnellwechsel", "Open Settings": "Einstellungen öffnen", "Hide the sidebar": "Seitenleiste ausblenden",
+      "Show sessions sidebar": "Sitzungsleiste anzeigen", "Start a new conversation": "Neue Unterhaltung starten",
+      "Session menu": "Sitzungsmenü", "Workspace overview": "Arbeitsbereichsübersicht", "Close panel": "Panel schließen",
+      "Previous match": "Vorheriger Treffer", "Next match": "Nächster Treffer", "Close find bar": "Suchleiste schließen",
+      "Scroll to the latest message": "Zur neuesten Nachricht scrollen", "Back to latest ↓": "Zum Neuesten ↓",
+      "Context and prefix cache": "Kontext und Präfix-Cache", "Window unset": "Fenster nicht gesetzt",
+      "System prompt": "System-Prompt", "Messages": "Nachrichten", "Tools & outputs": "Werkzeuge & Ausgaben",
+      "Reasoning": "Denkschritte", "Free headroom": "Freier Spielraum", "Effective cap": "Effektives Limit",
+      "100% Full": "100% Voll", "50% Half": "50% Hälfte", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Schlank",
+      "Prefix Cache & SSD Stack": "Präfix-Cache & SSD-Stapel", "Cache hit rate": "Cache-Trefferquote",
+      "Cache writes / saved": "Cache-Schreibvorgänge / Ersparnis", "Flat stack (SSD index)": "Flacher Stapel (SSD-Index)",
+      "Cache TTL": "Cache-TTL", "5 min (1.25x write)": "5 Min. (1,25x Schreiben)", "1 hour (2.0x write)": "1 Std. (2,0x Schreiben)",
+      "Preserve thinking in prefix": "Denkschritte im Präfix behalten",
+      "Focus keywords for Smart Cold Reload (optional)…": "Schlüsselwörter für Smart Cold Reload (optional)…",
+      "Smart Cold Reload (SSD)": "Smart Cold Reload (SSD)", "Mask older outputs": "Ältere Ausgaben maskieren",
+      "Prune bulky": "Große Ausgaben kürzen", "Context settings…": "Kontexteinstellungen…",
+      "Model and reasoning effort": "Modell und Denkaufwand", "Send (Enter)": "Senden (Enter)",
+    },
+    fr: {
+      "Settings": "Paramètres", "General": "Général", "Appearance": "Apparence", "Theme": "Thème",
+      "System": "Système", "Light": "Clair", "Dark": "Sombre", "Density": "Densité", "Comfortable": "Confortable",
+      "Compact": "Compact", "Text": "Texte", "Font": "Police", "Font size": "Taille de police", "Language": "Langue",
+      "Models": "Modèles", "Shortcuts": "Raccourcis", "Context": "Contexte", "Usage": "Utilisation",
+      "About": "À propos", "Files": "Fichiers", "Terminal": "Terminal", "Activity": "Activité", "Skills": "Compétences",
+      "MCP servers": "Serveurs MCP", "Health": "Santé", "Spaces": "Espaces", "Trash": "Corbeille",
+      "New conversation": "Nouvelle conversation", "Conversations": "Conversations", "Projects": "Projets",
+      "Pinned": "Épinglés", "Search": "Rechercher", "Cancel": "Annuler", "Save": "Enregistrer", "Close": "Fermer",
+      "Confirm": "Confirmer", "Continue": "Continuer", "Refresh": "Actualiser", "Copy": "Copier", "Remove": "Supprimer",
+      "Restore defaults": "Rétablir par défaut", "Reset shortcuts": "Réinitialiser les raccourcis",
+      "Ask anything, or describe a task": "Posez une question ou décrivez une tâche",
+      "Add a connection": "Ajouter une connexion", "Your connections": "Vos connexions",
+      "Quick switcher": "Sélecteur rapide", "Open Settings": "Ouvrir les paramètres", "Hide the sidebar": "Masquer la barre latérale",
+      "Show sessions sidebar": "Afficher la barre des sessions", "Start a new conversation": "Démarrer une conversation",
+      "Session menu": "Menu de session", "Workspace overview": "Aperçu de l'espace de travail", "Close panel": "Fermer le panneau",
+      "Previous match": "Résultat précédent", "Next match": "Résultat suivant", "Close find bar": "Fermer la recherche",
+      "Scroll to the latest message": "Aller au dernier message", "Back to latest ↓": "Dernier message ↓",
+      "Context and prefix cache": "Contexte et cache de préfixe", "Window unset": "Fenêtre non définie",
+      "System prompt": "Invite système", "Messages": "Messages", "Tools & outputs": "Outils et sorties",
+      "Reasoning": "Raisonnement", "Free headroom": "Marge libre", "Effective cap": "Plafond effectif",
+      "100% Full": "100% Complet", "50% Half": "50% Moitié", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Léger",
+      "Prefix Cache & SSD Stack": "Cache de préfixe et pile SSD", "Cache hit rate": "Taux de succès du cache",
+      "Cache writes / saved": "Écritures cache / économisé", "Flat stack (SSD index)": "Pile plate (index SSD)",
+      "Cache TTL": "Durée du cache", "5 min (1.25x write)": "5 min (1,25x écriture)", "1 hour (2.0x write)": "1 heure (2,0x écriture)",
+      "Preserve thinking in prefix": "Conserver la réflexion dans le préfixe",
+      "Focus keywords for Smart Cold Reload (optional)…": "Mots-clés pour Smart Cold Reload (optionnel)…",
+      "Smart Cold Reload (SSD)": "Rechargement froid intelligent (SSD)", "Mask older outputs": "Masquer anciennes sorties",
+      "Prune bulky": "Élaguer les sorties", "Context settings…": "Paramètres du contexte…",
+      "Model and reasoning effort": "Modèle et effort de raisonnement", "Send (Enter)": "Envoyer (Entrée)",
+    },
+    es: {
+      "Settings": "Configuración", "General": "General", "Appearance": "Apariencia", "Theme": "Tema",
+      "System": "Sistema", "Light": "Claro", "Dark": "Oscuro", "Density": "Densidad", "Comfortable": "Cómoda",
+      "Compact": "Compacta", "Text": "Texto", "Font": "Fuente", "Font size": "Tamaño de fuente", "Language": "Idioma",
+      "Models": "Modelos", "Shortcuts": "Atajos", "Context": "Contexto", "Usage": "Uso",
+      "About": "Acerca de", "Files": "Archivos", "Terminal": "Terminal", "Activity": "Actividad", "Skills": "Habilidades",
+      "MCP servers": "Servidores MCP", "Health": "Estado", "Spaces": "Espacios", "Trash": "Papelera",
+      "New conversation": "Nueva conversación", "Conversations": "Conversaciones", "Projects": "Proyectos",
+      "Pinned": "Fijados", "Search": "Buscar", "Cancel": "Cancelar", "Save": "Guardar", "Close": "Cerrar",
+      "Confirm": "Confirmar", "Continue": "Continuar", "Refresh": "Actualizar", "Copy": "Copiar", "Remove": "Eliminar",
+      "Restore defaults": "Restaurar valores", "Reset shortcuts": "Restablecer atajos",
+      "Ask anything, or describe a task": "Pregunta lo que quieras o describe una tarea",
+      "Add a connection": "Añadir conexión", "Your connections": "Tus conexiones",
+      "Quick switcher": "Selector rápido", "Open Settings": "Abrir configuración", "Hide the sidebar": "Ocultar barra lateral",
+      "Show sessions sidebar": "Mostrar barra de sesiones", "Start a new conversation": "Iniciar nueva conversación",
+      "Session menu": "Menú de sesión", "Workspace overview": "Resumen del espacio", "Close panel": "Cerrar panel",
+      "Previous match": "Coincidencia anterior", "Next match": "Siguiente coincidencia", "Close find bar": "Cerrar búsqueda",
+      "Scroll to the latest message": "Ir al último mensaje", "Back to latest ↓": "Ir al final ↓",
+      "Context and prefix cache": "Contexto y caché de prefijo", "Window unset": "Ventana sin definir",
+      "System prompt": "Prompt del sistema", "Messages": "Mensajes", "Tools & outputs": "Herramientas y salidas",
+      "Reasoning": "Razonamiento", "Free headroom": "Espacio libre", "Effective cap": "Límite efectivo",
+      "100% Full": "100% Completo", "50% Half": "50% Mitad", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Compacto",
+      "Prefix Cache & SSD Stack": "Caché de prefijo y pila SSD", "Cache hit rate": "Tasa de aciertos de caché",
+      "Cache writes / saved": "Escrituras caché / ahorrado", "Flat stack (SSD index)": "Pila plana (índice SSD)",
+      "Cache TTL": "TTL de caché", "5 min (1.25x write)": "5 min (1,25x escritura)", "1 hour (2.0x write)": "1 hora (2,0x escritura)",
+      "Preserve thinking in prefix": "Conservar pensamiento en prefijo",
+      "Focus keywords for Smart Cold Reload (optional)…": "Palabras clave para recarga fría inteligente (opcional)…",
+      "Smart Cold Reload (SSD)": "Recarga fría inteligente (SSD)", "Mask older outputs": "Ocultar salidas antiguas",
+      "Prune bulky": "Recortar salidas grandes", "Context settings…": "Ajustes de contexto…",
+      "Model and reasoning effort": "Modelo y esfuerzo de razonamiento", "Send (Enter)": "Enviar (Enter)",
+    },
+    it: {
+      "Settings": "Impostazioni", "General": "Generale", "Appearance": "Aspetto", "Theme": "Tema",
+      "System": "Sistema", "Light": "Chiaro", "Dark": "Scuro", "Density": "Densità", "Comfortable": "Comoda",
+      "Compact": "Compatta", "Text": "Testo", "Font": "Carattere", "Font size": "Dimensione carattere", "Language": "Lingua",
+      "Models": "Modelli", "Shortcuts": "Scorciatoie", "Context": "Contesto", "Usage": "Utilizzo",
+      "About": "Informazioni", "Files": "File", "Terminal": "Terminale", "Activity": "Attività", "Skills": "Competenze",
+      "MCP servers": "Server MCP", "Health": "Stato", "Spaces": "Spazi", "Trash": "Cestino",
+      "New conversation": "Nuova conversazione", "Conversations": "Conversazioni", "Projects": "Progetti",
+      "Pinned": "Fissati", "Search": "Cerca", "Cancel": "Annulla", "Save": "Salva", "Close": "Chiudi",
+      "Confirm": "Conferma", "Continue": "Continua", "Refresh": "Aggiorna", "Copy": "Copia", "Remove": "Rimuovi",
+      "Restore defaults": "Ripristina predefiniti", "Reset shortcuts": "Ripristina scorciatoie",
+      "Ask anything, or describe a task": "Chiedi qualsiasi cosa o descrivi un'attività",
+      "Add a connection": "Aggiungi connessione", "Your connections": "Le tue connessioni",
+      "Quick switcher": "Cambio rapido", "Open Settings": "Apri impostazioni", "Hide the sidebar": "Nascondi barra laterale",
+      "Show sessions sidebar": "Mostra barra sessioni", "Start a new conversation": "Inizia nuova conversazione",
+      "Session menu": "Menu sessione", "Workspace overview": "Panoramica spazio", "Close panel": "Chiudi pannello",
+      "Previous match": "Corrispondenza precedente", "Next match": "Corrispondenza successiva", "Close find bar": "Chiudi ricerca",
+      "Scroll to the latest message": "Scorri all'ultimo messaggio", "Back to latest ↓": "Ultimo messaggio ↓",
+      "Context and prefix cache": "Contesto e cache prefisso", "Window unset": "Finestra non impostata",
+      "System prompt": "Prompt di sistema", "Messages": "Messaggi", "Tools & outputs": "Strumenti e output",
+      "Reasoning": "Ragionamento", "Free headroom": "Margine libero", "Effective cap": "Limite effettivo",
+      "100% Full": "100% Completo", "50% Half": "50% Metà", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Ridotto",
+      "Prefix Cache & SSD Stack": "Cache prefisso e stack SSD", "Cache hit rate": "Tasso di hit cache",
+      "Cache writes / saved": "Scritture cache / risparmiato", "Flat stack (SSD index)": "Stack piatto (indice SSD)",
+      "Cache TTL": "TTL cache", "5 min (1.25x write)": "5 min (1,25x scrittura)", "1 hour (2.0x write)": "1 ora (2,0x scrittura)",
+      "Preserve thinking in prefix": "Mantieni ragionamento nel prefisso",
+      "Focus keywords for Smart Cold Reload (optional)…": "Parole chiave per Smart Cold Reload (opzionale)…",
+      "Smart Cold Reload (SSD)": "Ricarica fredda smart (SSD)", "Mask older outputs": "Maschera output vecchi",
+      "Prune bulky": "Riduci output grandi", "Context settings…": "Impostazioni contesto…",
+      "Model and reasoning effort": "Modello e impegno di ragionamento", "Send (Enter)": "Invia (Invio)",
+    },
+    pt: {
+      "Settings": "Definições", "General": "Geral", "Appearance": "Aparência", "Theme": "Tema",
+      "System": "Sistema", "Light": "Claro", "Dark": "Escuro", "Density": "Densidade", "Comfortable": "Confortável",
+      "Compact": "Compacta", "Text": "Texto", "Font": "Tipo de letra", "Font size": "Tamanho da letra", "Language": "Idioma",
+      "Models": "Modelos", "Shortcuts": "Atalhos", "Context": "Contexto", "Usage": "Utilização",
+      "About": "Sobre", "Files": "Ficheiros", "Terminal": "Terminal", "Activity": "Atividade", "Skills": "Competências",
+      "MCP servers": "Servidores MCP", "Health": "Estado", "Spaces": "Espaços", "Trash": "Lixo",
+      "New conversation": "Nova conversa", "Conversations": "Conversas", "Projects": "Projetos",
+      "Pinned": "Fixados", "Search": "Pesquisar", "Cancel": "Cancelar", "Save": "Guardar", "Close": "Fechar",
+      "Confirm": "Confirmar", "Continue": "Continuar", "Refresh": "Atualizar", "Copy": "Copiar", "Remove": "Remover",
+      "Restore defaults": "Repor predefinições", "Reset shortcuts": "Repor atalhos",
+      "Ask anything, or describe a task": "Pergunte qualquer coisa ou descreva uma tarefa",
+      "Add a connection": "Adicionar ligação", "Your connections": "As suas ligações",
+      "Quick switcher": "Alternador rápido", "Open Settings": "Abrir definições", "Hide the sidebar": "Ocultar barra lateral",
+      "Show sessions sidebar": "Mostrar barra de sessões", "Start a new conversation": "Iniciar nova conversa",
+      "Session menu": "Menu da sessão", "Workspace overview": "Resumo da área de trabalho", "Close panel": "Fechar painel",
+      "Previous match": "Correspondência anterior", "Next match": "Correspondência seguinte", "Close find bar": "Fechar pesquisa",
+      "Scroll to the latest message": "Ir para a última mensagem", "Back to latest ↓": "Ir para o fim ↓",
+      "Context and prefix cache": "Contexto e cache de prefixo", "Window unset": "Janela não definida",
+      "System prompt": "Prompt do sistema", "Messages": "Mensagens", "Tools & outputs": "Ferramentas e saídas",
+      "Reasoning": "Raciocínio", "Free headroom": "Espaço livre", "Effective cap": "Limite efetivo",
+      "100% Full": "100% Completo", "50% Half": "50% Metade", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Enxuto",
+      "Prefix Cache & SSD Stack": "Cache de prefixo e pilha SSD", "Cache hit rate": "Taxa de acerto da cache",
+      "Cache writes / saved": "Escritas cache / poupado", "Flat stack (SSD index)": "Pilha plana (índice SSD)",
+      "Cache TTL": "TTL da cache", "5 min (1.25x write)": "5 min (1,25x escrita)", "1 hour (2.0x write)": "1 hora (2,0x escrita)",
+      "Preserve thinking in prefix": "Preservar pensamento no prefixo",
+      "Focus keywords for Smart Cold Reload (optional)…": "Palavras-chave para recarga fria inteligente (opcional)…",
+      "Smart Cold Reload (SSD)": "Recarga fria inteligente (SSD)", "Mask older outputs": "Ocultar saídas antigas",
+      "Prune bulky": "Podar saídas longas", "Context settings…": "Definições de contexto…",
+      "Model and reasoning effort": "Modelo e esforço de raciocínio", "Send (Enter)": "Enviar (Enter)",
+    },
+    nl: {
+      "Settings": "Instellingen", "General": "Algemeen", "Appearance": "Weergave", "Theme": "Thema",
+      "System": "Systeem", "Light": "Licht", "Dark": "Donker", "Density": "Dichtheid", "Comfortable": "Comfortabel",
+      "Compact": "Compact", "Text": "Tekst", "Font": "Lettertype", "Font size": "Lettergrootte", "Language": "Taal",
+      "Models": "Modellen", "Shortcuts": "Sneltoetsen", "Context": "Context", "Usage": "Gebruik",
+      "About": "Over", "Files": "Bestanden", "Terminal": "Terminal", "Activity": "Activiteit", "Skills": "Vaardigheden",
+      "MCP servers": "MCP-servers", "Health": "Status", "Spaces": "Werkruimten", "Trash": "Prullenbak",
+      "New conversation": "Nieuw gesprek", "Conversations": "Gesprekken", "Projects": "Projecten",
+      "Pinned": "Vastgezet", "Search": "Zoeken", "Cancel": "Annuleren", "Save": "Opslaan", "Close": "Sluiten",
+      "Confirm": "Bevestigen", "Continue": "Doorgaan", "Refresh": "Vernieuwen", "Copy": "Kopiëren", "Remove": "Verwijderen",
+      "Restore defaults": "Standaard herstellen", "Reset shortcuts": "Sneltoetsen herstellen",
+      "Ask anything, or describe a task": "Stel een vraag of beschrijf een taak",
+      "Add a connection": "Verbinding toevoegen", "Your connections": "Jouw verbindingen",
+      "Quick switcher": "Snelschakelaar", "Open Settings": "Instellingen openen", "Hide the sidebar": "Zijbalk verbergen",
+      "Show sessions sidebar": "Sessiezijbalk tonen", "Start a new conversation": "Nieuw gesprek starten",
+      "Session menu": "Sessiemenu", "Workspace overview": "Werkruimteoverzicht", "Close panel": "Paneel sluiten",
+      "Previous match": "Vorige treffer", "Next match": "Volgende treffer", "Close find bar": "Zoekbalk sluiten",
+      "Scroll to the latest message": "Naar laatste bericht scrollen", "Back to latest ↓": "Naar nieuwste ↓",
+      "Context and prefix cache": "Context en prefix-cache", "Window unset": "Venster niet ingesteld",
+      "System prompt": "Systeemprompt", "Messages": "Berichten", "Tools & outputs": "Tools & uitvoer",
+      "Reasoning": "Redenering", "Free headroom": "Vrije ruimte", "Effective cap": "Effectieve limiet",
+      "100% Full": "100% Volledig", "50% Half": "50% Helft", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Compact",
+      "Prefix Cache & SSD Stack": "Prefix-cache & SSD-stapel", "Cache hit rate": "Cache-trefferpercentage",
+      "Cache writes / saved": "Cache-schrijfacties / bespaard", "Flat stack (SSD index)": "Platte stapel (SSD-index)",
+      "Cache TTL": "Cache-TTL", "5 min (1.25x write)": "5 min (1,25x schrijven)", "1 hour (2.0x write)": "1 uur (2,0x schrijven)",
+      "Preserve thinking in prefix": "Denken in prefix behouden",
+      "Focus keywords for Smart Cold Reload (optional)…": "Trefwoorden voor Smart Cold Reload (optioneel)…",
+      "Smart Cold Reload (SSD)": "Smart Cold Reload (SSD)", "Mask older outputs": "Oudere uitvoer maskeren",
+      "Prune bulky": "Grote uitvoer inkorten", "Context settings…": "Contextinstellingen…",
+      "Model and reasoning effort": "Model en redeneerinspanning", "Send (Enter)": "Verzenden (Enter)",
+    },
+    pl: {
+      "Settings": "Ustawienia", "General": "Ogólne", "Appearance": "Wygląd", "Theme": "Motyw",
+      "System": "Systemowy", "Light": "Jasny", "Dark": "Ciemny", "Density": "Gęstość", "Comfortable": "Wygodna",
+      "Compact": "Kompaktowa", "Text": "Tekst", "Font": "Czcionka", "Font size": "Rozmiar czcionki", "Language": "Język",
+      "Models": "Modele", "Shortcuts": "Skróty", "Context": "Kontekst", "Usage": "Użycie",
+      "About": "O aplikacji", "Files": "Pliki", "Terminal": "Terminal", "Activity": "Aktywność", "Skills": "Umiejętności",
+      "MCP servers": "Serwery MCP", "Health": "Stan", "Spaces": "Przestrzenie", "Trash": "Kosz",
+      "New conversation": "Nowa rozmowa", "Conversations": "Rozmowy", "Projects": "Projekty",
+      "Pinned": "Przypięte", "Search": "Szukaj", "Cancel": "Anuluj", "Save": "Zapisz", "Close": "Zamknij",
+      "Confirm": "Potwierdź", "Continue": "Kontynuuj", "Refresh": "Odśwież", "Copy": "Kopiuj", "Remove": "Usuń",
+      "Restore defaults": "Przywróć domyślne", "Reset shortcuts": "Resetuj skróty",
+      "Ask anything, or describe a task": "Zapytaj o cokolwiek lub opisz zadanie",
+      "Add a connection": "Dodaj połączenie", "Your connections": "Twoje połączenia",
+      "Quick switcher": "Szybki przełącznik", "Open Settings": "Otwórz ustawienia", "Hide the sidebar": "Ukryj pasek boczny",
+      "Show sessions sidebar": "Pokaż pasek sesji", "Start a new conversation": "Rozpocznij nową rozmowę",
+      "Session menu": "Menu sesji", "Workspace overview": "Przegląd obszaru roboczego", "Close panel": "Zamknij panel",
+      "Previous match": "Poprzednie dopasowanie", "Next match": "Następne dopasowanie", "Close find bar": "Zamknij wyszukiwanie",
+      "Scroll to the latest message": "Przewiń do ostatniej wiadomości", "Back to latest ↓": "Do najnowszej ↓",
+      "Context and prefix cache": "Kontekst i pamięć podręczna prefiksu", "Window unset": "Okno nieustawione",
+      "System prompt": "Prompt systemowy", "Messages": "Wiadomości", "Tools & outputs": "Narzędzia i wyniki",
+      "Reasoning": "Rozumowanie", "Free headroom": "Wolny zapas", "Effective cap": "Efektywny limit",
+      "100% Full": "100% Pełne", "50% Half": "50% Połowa", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Oszczędne",
+      "Prefix Cache & SSD Stack": "Cache prefiksu i stos SSD", "Cache hit rate": "Trafienia pamięci podręcznej",
+      "Cache writes / saved": "Zapisy cache / zaoszczędzono", "Flat stack (SSD index)": "Płaski stos (indeks SSD)",
+      "Cache TTL": "TTL pamięci podręcznej", "5 min (1.25x write)": "5 min (1,25x zapis)", "1 hour (2.0x write)": "1 godz. (2,0x zapis)",
+      "Preserve thinking in prefix": "Zachowaj myślenie w prefiksie",
+      "Focus keywords for Smart Cold Reload (optional)…": "Słowa kluczowe dla Smart Cold Reload (opcjonalnie)…",
+      "Smart Cold Reload (SSD)": "Inteligentne zimne ładowanie (SSD)", "Mask older outputs": "Maskuj starsze wyniki",
+      "Prune bulky": "Przytnij duże wyniki", "Context settings…": "Ustawienia kontekstu…",
+      "Model and reasoning effort": "Model i poziom rozumowania", "Send (Enter)": "Wyślij (Enter)",
+    },
+    ro: {
+      "Settings": "Setări", "General": "General", "Appearance": "Aspect", "Theme": "Temă",
+      "System": "Sistem", "Light": "Luminos", "Dark": "Întunecat", "Density": "Densitate", "Comfortable": "Confortabil",
+      "Compact": "Compact", "Text": "Text", "Font": "Font", "Font size": "Dimensiune font", "Language": "Limbă",
+      "Models": "Modele", "Shortcuts": "Scurtături", "Context": "Context", "Usage": "Utilizare",
+      "About": "Despre", "Files": "Fișiere", "Terminal": "Terminal", "Activity": "Activitate", "Skills": "Abilități",
+      "MCP servers": "Servere MCP", "Health": "Stare sistem", "Spaces": "Spații de lucru", "Trash": "Coș de gunoi",
+      "New conversation": "Conversație nouă", "Conversations": "Conversații", "Projects": "Proiecte",
+      "Pinned": "Fixate", "Search": "Caută", "Cancel": "Anulează", "Save": "Salvează", "Close": "Închide",
+      "Confirm": "Confirmă", "Continue": "Continuă", "Refresh": "Reîmprospătează", "Copy": "Copiază", "Remove": "Elimină",
+      "Restore defaults": "Restabilește valorile implicite", "Reset shortcuts": "Resetează scurtăturile",
+      "Ask anything, or describe a task": "Întreabă orice sau descrie o sarcină",
+      "Add a connection": "Adaugă o conexiune", "Your connections": "Conexiunile tale",
+      "Quick switcher": "Comutator rapid", "Open Settings": "Deschide setările", "Hide the sidebar": "Ascunde bara laterală",
+      "Show sessions sidebar": "Afișează bara de sesiuni", "Start a new conversation": "Începe o conversație nouă",
+      "Session menu": "Meniu sesiune", "Workspace overview": "Prezentare spațiu de lucru", "Close panel": "Închide panoul",
+      "Previous match": "Potrivirea anterioară", "Next match": "Potrivirea următoare", "Close find bar": "Închide bara de căutare",
+      "Scroll to the latest message": "Derulează la ultimul mesaj", "Back to latest ↓": "La cel mai nou ↓",
+      "Context and prefix cache": "Context și cache de prefix", "Window unset": "Fereastră nesetată",
+      "System prompt": "Prompt de sistem", "Messages": "Mesaje", "Tools & outputs": "Instrumente și ieșiri",
+      "Reasoning": "Raționament", "Free headroom": "Spațiu liber", "Effective cap": "Limită efectivă",
+      "100% Full": "100% Complet", "50% Half": "50% Jumătate", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Compact",
+      "Prefix Cache & SSD Stack": "Cache de prefix și stivă SSD", "Cache hit rate": "Rată de succes cache",
+      "Cache writes / saved": "Scrieri cache / economisit", "Flat stack (SSD index)": "Stivă plată (index SSD)",
+      "Cache TTL": "TTL cache", "5 min (1.25x write)": "5 min (1,25x scriere)", "1 hour (2.0x write)": "1 oră (2,0x scriere)",
+      "Preserve thinking in prefix": "Păstrează raționamentul în prefix",
+      "Focus keywords for Smart Cold Reload (optional)…": "Cuvinte cheie pentru Smart Cold Reload (opțional)…",
+      "Smart Cold Reload (SSD)": "Reîncărcare rece inteligentă (SSD)", "Mask older outputs": "Maschează ieșirile vechi",
+      "Prune bulky": "Taie ieșirile mari", "Context settings…": "Setări context…",
+      "Model and reasoning effort": "Model și efort de raționament", "Send (Enter)": "Trimite (Enter)",
+    },
+    sv: {
+      "Settings": "Inställningar", "General": "Allmänt", "Appearance": "Utseende", "Theme": "Tema",
+      "System": "System", "Light": "Ljust", "Dark": "Mörkt", "Density": "Täthet", "Comfortable": "Bekväm",
+      "Compact": "Kompakt", "Text": "Text", "Font": "Teckensnitt", "Font size": "Teckenstorlek", "Language": "Språk",
+      "Models": "Modeller", "Shortcuts": "Genvägar", "Context": "Kontext", "Usage": "Användning",
+      "About": "Om", "Files": "Filer", "Terminal": "Terminal", "Activity": "Aktivitet", "Skills": "Färdigheter",
+      "MCP servers": "MCP-servrar", "Health": "Hälsa", "Spaces": "Arbetsytor", "Trash": "Papperskorg",
+      "New conversation": "Ny konversation", "Conversations": "Konversationer", "Projects": "Projekt",
+      "Pinned": "Fästa", "Search": "Sök", "Cancel": "Avbryt", "Save": "Spara", "Close": "Stäng",
+      "Confirm": "Bekräfta", "Continue": "Fortsätt", "Refresh": "Uppdatera", "Copy": "Kopiera", "Remove": "Ta bort",
+      "Restore defaults": "Återställ standard", "Reset shortcuts": "Återställ genvägar",
+      "Ask anything, or describe a task": "Fråga vad som helst eller beskriv en uppgift",
+      "Add a connection": "Lägg till anslutning", "Your connections": "Dina anslutningar",
+      "Quick switcher": "Snabbväxlare", "Open Settings": "Öppna inställningar", "Hide the sidebar": "Dölj sidopanelen",
+      "Show sessions sidebar": "Visa sessionspanel", "Start a new conversation": "Starta ny konversation",
+      "Session menu": "Sessionsmeny", "Workspace overview": "Arbetsyteöversikt", "Close panel": "Stäng panel",
+      "Previous match": "Föregående träff", "Next match": "Nästa träff", "Close find bar": "Stäng sökfältet",
+      "Scroll to the latest message": "Rulla till senaste meddelandet", "Back to latest ↓": "Till senaste ↓",
+      "Context and prefix cache": "Kontext och prefixcache", "Window unset": "Fönster ej angett",
+      "System prompt": "Systemprompt", "Messages": "Meddelanden", "Tools & outputs": "Verktyg & utdata",
+      "Reasoning": "Resonemang", "Free headroom": "Ledigt utrymme", "Effective cap": "Effektiv gräns",
+      "100% Full": "100% Full", "50% Half": "50% Halv", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Kompakt",
+      "Prefix Cache & SSD Stack": "Prefixcache & SSD-stack", "Cache hit rate": "Cacheträffgrad",
+      "Cache writes / saved": "Cacheskrivningar / sparat", "Flat stack (SSD index)": "Platt stack (SSD-index)",
+      "Cache TTL": "Cache-TTL", "5 min (1.25x write)": "5 min (1,25x skrivning)", "1 hour (2.0x write)": "1 timme (2,0x skrivning)",
+      "Preserve thinking in prefix": "Behåll tänkande i prefix",
+      "Focus keywords for Smart Cold Reload (optional)…": "Nyckelord för Smart Cold Reload (valfritt)…",
+      "Smart Cold Reload (SSD)": "Smart kall omladdning (SSD)", "Mask older outputs": "Maskera äldre utdata",
+      "Prune bulky": "Beskär stora utdata", "Context settings…": "Kontextinställningar…",
+      "Model and reasoning effort": "Modell och resonemangsnivå", "Send (Enter)": "Skicka (Enter)",
+    },
+    el: {
+      "Settings": "Ρυθμίσεις", "General": "Γενικά", "Appearance": "Εμφάνιση", "Theme": "Θέμα",
+      "System": "Σύστημα", "Light": "Φωτεινό", "Dark": "Σκοτεινό", "Density": "Πυκνότητα", "Comfortable": "Άνετη",
+      "Compact": "Συμπαγής", "Text": "Κείμενο", "Font": "Γραμματοσειρά", "Font size": "Μέγεθος γραμματοσειράς", "Language": "Γλώσσα",
+      "Models": "Μοντέλα", "Shortcuts": "Συντομεύσεις", "Context": "Πλαίσιο", "Usage": "Χρήση",
+      "About": "Σχετικά", "Files": "Αρχεία", "Terminal": "Τερματικό", "Activity": "Δραστηριότητα", "Skills": "Δεξιότητες",
+      "MCP servers": "Διακομιστές MCP", "Health": "Υγεία συστήματος", "Spaces": "Χώροι", "Trash": "Κάδος",
+      "New conversation": "Νέα συνομιλία", "Conversations": "Συνομιλίες", "Projects": "Έργα",
+      "Pinned": "Καρφιτσωμένα", "Search": "Αναζήτηση", "Cancel": "Ακύρωση", "Save": "Αποθήκευση", "Close": "Κλείσιμο",
+      "Confirm": "Επιβεβαίωση", "Continue": "Συνέχεια", "Refresh": "Ανανέωση", "Copy": "Αντιγραφή", "Remove": "Αφαίρεση",
+      "Restore defaults": "Επαναφορά προεπιλογών", "Reset shortcuts": "Επαναφορά συντομεύσεων",
+      "Ask anything, or describe a task": "Ρωτήστε οτιδήποτε ή περιγράψτε μια εργασία",
+      "Add a connection": "Προσθήκη σύνδεσης", "Your connections": "Οι συνδέσεις σας",
+      "Quick switcher": "Γρήγορη εναλλαγή", "Open Settings": "Άνοιγμα ρυθμίσεων", "Hide the sidebar": "Απόκρυψη πλαϊνής μπάρας",
+      "Show sessions sidebar": "Εμφάνιση πλαϊνής μπάρας", "Start a new conversation": "Έναρξη νέας συνομιλίας",
+      "Session menu": "Μενού συνεδρίας", "Workspace overview": "Επισκόπηση χώρου εργασίας", "Close panel": "Κλείσιμο πίνακα",
+      "Previous match": "Προηγούμενη αντιστοίχιση", "Next match": "Επόμενη αντιστοίχιση", "Close find bar": "Κλείσιμο αναζήτησης",
+      "Scroll to the latest message": "Μετάβαση στο τελευταίο μήνυμα", "Back to latest ↓": "Στο τελευταίο ↓",
+      "Context and prefix cache": "Πλαίσιο και κρυφή μνήμη προθέματος", "Window unset": "Μη ορισμένο παράθυρο",
+      "System prompt": "Εντολή συστήματος", "Messages": "Μηνύματα", "Tools & outputs": "Εργαλεία & έξοδοι",
+      "Reasoning": "Συλλογισμός", "Free headroom": "Ελεύθερος χώρος", "Effective cap": "Ενεργό όριο",
+      "100% Full": "100% Πλήρες", "50% Half": "50% Μισό", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Συμπαγές",
+      "Prefix Cache & SSD Stack": "Cache προθέματος & στοίβα SSD", "Cache hit rate": "Ποσοστό επιτυχίας cache",
+      "Cache writes / saved": "Εγγραφές cache / εξοικονόμηση", "Flat stack (SSD index)": "Επίπεδη στοίβα (ευρετήριο SSD)",
+      "Cache TTL": "Διάρκεια cache", "5 min (1.25x write)": "5 λεπτά (1,25x εγγραφή)", "1 hour (2.0x write)": "1 ώρα (2,0x εγγραφή)",
+      "Preserve thinking in prefix": "Διατήρηση σκέψης στο πρόθεμα",
+      "Focus keywords for Smart Cold Reload (optional)…": "Λέξεις-κλειδιά για Smart Cold Reload (προαιρετικό)…",
+      "Smart Cold Reload (SSD)": "Έξυπνη ψυχρή επαναφόρτωση (SSD)", "Mask older outputs": "Απόκρυψη παλιών εξόδων",
+      "Prune bulky": "Περικοπή μεγάλων εξόδων", "Context settings…": "Ρυθμίσεις πλαισίου…",
+      "Model and reasoning effort": "Μοντέλο και επίπεδο συλλογισμού", "Send (Enter)": "Αποστολή (Enter)",
+    },
+    ja: {
+      "Settings": "設定", "General": "一般", "Appearance": "外観", "Theme": "テーマ",
+      "System": "システム", "Light": "ライト", "Dark": "ダーク", "Density": "表示密度", "Comfortable": "標準",
+      "Compact": "コンパクト", "Text": "テキスト", "Font": "フォント", "Font size": "フォントサイズ", "Language": "言語",
+      "Models": "モデル", "Shortcuts": "ショートカット", "Context": "コンテキスト", "Usage": "使用状況",
+      "About": "このアプリについて", "Files": "ファイル", "Terminal": "ターミナル", "Activity": "アクティビティ", "Skills": "スキル",
+      "MCP servers": "MCP サーバー", "Health": "ヘルス", "Spaces": "ワークスペース", "Trash": "ゴミ箱",
+      "New conversation": "新しい会話", "Conversations": "会話", "Projects": "プロジェクト",
+      "Pinned": "ピン留め", "Search": "検索", "Cancel": "キャンセル", "Save": "保存", "Close": "閉じる",
+      "Confirm": "確認", "Continue": "続行", "Refresh": "更新", "Copy": "コピー", "Remove": "削除",
+      "Restore defaults": "初期設定に戻す", "Reset shortcuts": "ショートカットをリセット",
+      "Ask anything, or describe a task": "何でも質問するか、タスクを入力してください",
+      "Add a connection": "接続を追加", "Your connections": "保存済みの接続",
+      "Quick switcher": "クイックスイッチャー", "Open Settings": "設定を開く", "Hide the sidebar": "サイドバーを隠す",
+      "Show sessions sidebar": "セッション一覧を表示", "Start a new conversation": "新しい会話を開始",
+      "Session menu": "セッションメニュー", "Workspace overview": "ワークスペース概要", "Close panel": "パネルを閉じる",
+      "Previous match": "前の候補", "Next match": "次の候補", "Close find bar": "検索バーを閉じる",
+      "Scroll to the latest message": "最新メッセージへ移動", "Back to latest ↓": "最新へ戻る ↓",
+      "Context and prefix cache": "コンテキストとプレフィックスキャッシュ", "Window unset": "ウィンドウ未設定",
+      "System prompt": "システムプロンプト", "Messages": "メッセージ", "Tools & outputs": "ツールと出力",
+      "Reasoning": "推論", "Free headroom": "残り容量", "Effective cap": "有効上限",
+      "100% Full": "100% フル", "50% Half": "50% 半分", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% 軽量",
+      "Prefix Cache & SSD Stack": "プレフィックスキャッシュと SSD スタック", "Cache hit rate": "キャッシュヒット率",
+      "Cache writes / saved": "書込 / 節約額", "Flat stack (SSD index)": "フラットスタック (SSD 索引)",
+      "Cache TTL": "キャッシュ TTL", "5 min (1.25x write)": "5分 (1.25倍書込)", "1 hour (2.0x write)": "1時間 (2.0倍書込)",
+      "Preserve thinking in prefix": "プレフィックスに思考を保持",
+      "Focus keywords for Smart Cold Reload (optional)…": "スマートコールドリロード用キーワード（任意）…",
+      "Smart Cold Reload (SSD)": "スマートコールドリロード (SSD)", "Mask older outputs": "古い出力をマスク",
+      "Prune bulky": "長い出力を削減", "Context settings…": "コンテキスト設定…",
+      "Model and reasoning effort": "モデルと推論強度", "Send (Enter)": "送信 (Enter)",
+    },
+    id: {
+      "Settings": "Pengaturan", "General": "Umum", "Appearance": "Tampilan", "Theme": "Tema",
+      "System": "Sistem", "Light": "Terang", "Dark": "Gelap", "Density": "Kepadatan", "Comfortable": "Nyaman",
+      "Compact": "Ringkas", "Text": "Teks", "Font": "Fon", "Font size": "Ukuran fon", "Language": "Bahasa",
+      "Models": "Model", "Shortcuts": "Pintasan", "Context": "Konteks", "Usage": "Penggunaan",
+      "About": "Tentang", "Files": "Berkas", "Terminal": "Terminal", "Activity": "Aktivitas", "Skills": "Keahlian",
+      "MCP servers": "Server MCP", "Health": "Kesehatan", "Spaces": "Ruang kerja", "Trash": "Sampah",
+      "New conversation": "Percakapan baru", "Conversations": "Percakapan", "Projects": "Proyek",
+      "Pinned": "Disematkan", "Search": "Cari", "Cancel": "Batal", "Save": "Simpan", "Close": "Tutup",
+      "Confirm": "Konfirmasi", "Continue": "Lanjutkan", "Refresh": "Muat ulang", "Copy": "Salin", "Remove": "Hapus",
+      "Restore defaults": "Kembalikan bawaan", "Reset shortcuts": "Reset pintasan",
+      "Ask anything, or describe a task": "Tanyakan apa saja atau jelaskan tugas",
+      "Add a connection": "Tambah koneksi", "Your connections": "Koneksi Anda",
+      "Quick switcher": "Peralih cepat", "Open Settings": "Buka pengaturan", "Hide the sidebar": "Sembunyikan bilah sisi",
+      "Show sessions sidebar": "Tampilkan bilah sesi", "Start a new conversation": "Mulai percakapan baru",
+      "Session menu": "Menu sesi", "Workspace overview": "Ringkasan ruang kerja", "Close panel": "Tutup panel",
+      "Previous match": "Hasil sebelumnya", "Next match": "Hasil berikutnya", "Close find bar": "Tutup pencarian",
+      "Scroll to the latest message": "Gulir ke pesan terbaru", "Back to latest ↓": "Ke terbaru ↓",
+      "Context and prefix cache": "Konteks dan cache awalan", "Window unset": "Jendela belum diatur",
+      "System prompt": "Prompt sistem", "Messages": "Pesan", "Tools & outputs": "Alat & keluaran",
+      "Reasoning": "Penalaran", "Free headroom": "Sisa ruang", "Effective cap": "Batas efektif",
+      "100% Full": "100% Penuh", "50% Half": "50% Setengah", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% Ringkas",
+      "Prefix Cache & SSD Stack": "Cache Awalan & Tumpukan SSD", "Cache hit rate": "Rasio hit cache",
+      "Cache writes / saved": "Tulis cache / hemat", "Flat stack (SSD index)": "Tumpukan datar (indeks SSD)",
+      "Cache TTL": "TTL Cache", "5 min (1.25x write)": "5 mnt (1,25x tulis)", "1 hour (2.0x write)": "1 jam (2,0x tulis)",
+      "Preserve thinking in prefix": "Simpan pemikiran di awalan",
+      "Focus keywords for Smart Cold Reload (optional)…": "Kata kunci untuk Smart Cold Reload (opsional)…",
+      "Smart Cold Reload (SSD)": "Muat Ulang Dingin Pintar (SSD)", "Mask older outputs": "Samarkan keluaran lama",
+      "Prune bulky": "Pangkas keluaran besar", "Context settings…": "Pengaturan konteks…",
+      "Model and reasoning effort": "Model dan tingkat penalaran", "Send (Enter)": "Kirim (Enter)",
+    },
+    hi: {
+      "Settings": "सेटिंग्स", "General": "सामान्य", "Appearance": "दिखावट", "Theme": "थीम",
+      "System": "सिस्टम", "Light": "हल्का", "Dark": "गहरा", "Density": "घनत्व", "Comfortable": "आरामदायक",
+      "Compact": "सघन", "Text": "टेक्स्ट", "Font": "फ़ॉन्ट", "Font size": "फ़ॉन्ट आकार", "Language": "भाषा",
+      "Models": "मॉडल", "Shortcuts": "शॉर्टकट", "Context": "संदर्भ", "Usage": "उपयोग",
+      "About": "परिचय", "Files": "फ़ाइलें", "Terminal": "टर्मिनल", "Activity": "गतिविधि", "Skills": "कौशल",
+      "MCP servers": "MCP सर्वर", "Health": "स्वास्थ्य", "Spaces": "कार्यस्थान", "Trash": "ट्रैश",
+      "New conversation": "नई बातचीत", "Conversations": "बातचीत", "Projects": "प्रोजेक्ट्स",
+      "Pinned": "पिन किए गए", "Search": "खोजें", "Cancel": "रद्द करें", "Save": "सहेजें", "Close": "बंद करें",
+      "Confirm": "पुष्टि करें", "Continue": "जारी रखें", "Refresh": "रीफ़्रेश करें", "Copy": "कॉपी करें", "Remove": "हटाएं",
+      "Restore defaults": "डिफ़ॉल्ट पुनर्स्थापित करें", "Reset shortcuts": "शॉर्टकट रीसेट करें",
+      "Ask anything, or describe a task": "कुछ भी पूछें या कार्य का वर्णन करें",
+      "Add a connection": "कनेक्शन जोड़ें", "Your connections": "आपके कनेक्शन",
+      "Quick switcher": "त्वरित स्विचर", "Open Settings": "सेटिंग्स खोलें", "Hide the sidebar": "साइडबार छिपाएं",
+      "Show sessions sidebar": "सत्र साइडबार दिखाएं", "Start a new conversation": "नई बातचीत शुरू करें",
+      "Session menu": "सत्र मेनू", "Workspace overview": "कार्यस्थान अवलोकन", "Close panel": "पैनल बंद करें",
+      "Previous match": "पिछला मिलान", "Next match": "अगला मिलान", "Close find bar": "खोज बार बंद करें",
+      "Scroll to the latest message": "नवीनतम संदेश पर जाएं", "Back to latest ↓": "नवीनतम पर जाएं ↓",
+      "Context and prefix cache": "संदर्भ और प्रीफ़िक्स कैश", "Window unset": "विंडो सेट नहीं",
+      "System prompt": "सिस्टम प्रॉम्प्ट", "Messages": "संदेश", "Tools & outputs": "टूल और आउटपुट",
+      "Reasoning": "तर्क", "Free headroom": "शेष स्थान", "Effective cap": "प्रभावी सीमा",
+      "100% Full": "100% पूर्ण", "50% Half": "50% आधा", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% हल्का",
+      "Prefix Cache & SSD Stack": "प्रीफ़िक्स कैश और SSD स्टैक", "Cache hit rate": "कैश हिट दर",
+      "Cache writes / saved": "कैश राइट / बचत", "Flat stack (SSD index)": "फ्लैट स्टैक (SSD इंडेक्स)",
+      "Cache TTL": "कैश TTL", "5 min (1.25x write)": "5 मिनट (1.25x राइट)", "1 hour (2.0x write)": "1 घंटा (2.0x राइट)",
+      "Preserve thinking in prefix": "प्रीफ़िक्स में सोच सुरक्षित रखें",
+      "Focus keywords for Smart Cold Reload (optional)…": "स्मार्ट कोल्ड रीलोड के लिए कीवर्ड (वैकल्पिक)…",
+      "Smart Cold Reload (SSD)": "स्मार्ट कोल्ड रीलोड (SSD)", "Mask older outputs": "पुराने आउटपुट छिपाएं",
+      "Prune bulky": "बड़े आउटपुट काटें", "Context settings…": "संदर्भ सेटिंग्स…",
+      "Model and reasoning effort": "मॉडल और तर्क स्तर", "Send (Enter)": "भेजें (Enter)",
+    },
+    ar: {
+      "Settings": "الإعدادات", "General": "عام", "Appearance": "المظهر", "Theme": "السمة",
+      "System": "النظام", "Light": "فاتح", "Dark": "داكن", "Density": "الكثافة", "Comfortable": "مريح",
+      "Compact": "مضغوط", "Text": "النص", "Font": "الخط", "Font size": "حجم الخط", "Language": "اللغة",
+      "Models": "النماذج", "Shortcuts": "الاختصارات", "Context": "السياق", "Usage": "الاستخدام",
+      "About": "حول", "Files": "الملفات", "Terminal": "الطرفية", "Activity": "النشاط", "Skills": "المهارات",
+      "MCP servers": "خوادم MCP", "Health": "الحالة", "Spaces": "مساحات العمل", "Trash": "المهملات",
+      "New conversation": "محادثة جديدة", "Conversations": "المحادثات", "Projects": "المشاريع",
+      "Pinned": "المثبتة", "Search": "بحث", "Cancel": "إلغاء", "Save": "حفظ", "Close": "إغلاق",
+      "Confirm": "تأكيد", "Continue": "متابعة", "Refresh": "تحديث", "Copy": "نسخ", "Remove": "إزالة",
+      "Restore defaults": "استعادة الافتراضي", "Reset shortcuts": "إعادة تعيين الاختصارات",
+      "Ask anything, or describe a task": "اسأل أي شيء أو صف مهمة",
+      "Add a connection": "إضافة اتصال", "Your connections": "اتصالاتك",
+      "Quick switcher": "المبدّل السريع", "Open Settings": "فتح الإعدادات", "Hide the sidebar": "إخفاء الشريط الجانبي",
+      "Show sessions sidebar": "إظهار شريط الجلسات", "Start a new conversation": "بدء محادثة جديدة",
+      "Session menu": "قائمة الجلسة", "Workspace overview": "نظرة عامة على مساحة العمل", "Close panel": "إغلاق اللوحة",
+      "Previous match": "المطابقة السابقة", "Next match": "المطابقة التالية", "Close find bar": "إغلاق شريط البحث",
+      "Scroll to the latest message": "الانتقال إلى أحدث رسالة", "Back to latest ↓": "الأحدث ↓",
+      "Context and prefix cache": "السياق وذاكرة التخزين المؤقت", "Window unset": "النافذة غير محددة",
+      "System prompt": "موجه النظام", "Messages": "الرسائل", "Tools & outputs": "الأدوات والمخرجات",
+      "Reasoning": "التفكير", "Free headroom": "المساحة المتاحة", "Effective cap": "الحد الفعّال",
+      "100% Full": "100% كامل", "50% Half": "50% نصف", "40% Claude-Code": "40% Claude-Code", "25% Lean": "25% مختصر",
+      "Prefix Cache & SSD Stack": "ذاكرة البادئة ومكدس SSD", "Cache hit rate": "معدل إصابة الذاكرة المؤقتة",
+      "Cache writes / saved": "عمليات الكتابة / التوفير", "Flat stack (SSD index)": "المكدس المسطح (فهرس SSD)",
+      "Cache TTL": "مدة صلاحية الذاكرة", "5 min (1.25x write)": "5 دقائق (1.25x كتابة)", "1 hour (2.0x write)": "ساعة واحدة (2.0x كتابة)",
+      "Preserve thinking in prefix": "الاحتفاظ بالتفكير في البادئة",
+      "Focus keywords for Smart Cold Reload (optional)…": "كلمات مفتاحية لإعادة التحميل البارد الذكي (اختياري)…",
+      "Smart Cold Reload (SSD)": "إعادة تحميل بارد ذكي (SSD)", "Mask older outputs": "إخفاء المخرجات القديمة",
+      "Prune bulky": "تقليص المخرجات الضخمة", "Context settings…": "إعدادات السياق…",
+      "Model and reasoning effort": "النموذج ومستوى التفكير", "Send (Enter)": "إرسال (Enter)",
+    },
+  };
+  const ROT_LABELS = {
+    zh: { Clean: "健康", Watch: "留意", "Rot risk": "退化风险", noise: "噪声" },
+    de: { Clean: "Sauber", Watch: "Beobachten", "Rot risk": "Rot-Risiko", noise: "Rauschen" },
+    fr: { Clean: "Sain", Watch: "À surveiller", "Rot risk": "Risque de dérive", noise: "bruit" },
+    es: { Clean: "Limpio", Watch: "Vigilar", "Rot risk": "Riesgo de degradación", noise: "ruido" },
+    it: { Clean: "Pulito", Watch: "Attenzione", "Rot risk": "Rischio degrado", noise: "rumore" },
+    pt: { Clean: "Limpo", Watch: "Observar", "Rot risk": "Risco de degradação", noise: "ruído" },
+    nl: { Clean: "Schoon", Watch: "Let op", "Rot risk": "Rot-risico", noise: "ruis" },
+    pl: { Clean: "Czysty", Watch: "Uwaga", "Rot risk": "Ryzyko degradacji", noise: "szum" },
+    ro: { Clean: "Curat", Watch: "Atenție", "Rot risk": "Risc degradare", noise: "zgomot" },
+    sv: { Clean: "Ren", Watch: "Bevaka", "Rot risk": "Rotrisk", noise: "brus" },
+    el: { Clean: "Καθαρό", Watch: "Προσοχή", "Rot risk": "Κίνδυνος φθοράς", noise: "θόρυβος" },
+    ja: { Clean: "良好", Watch: "注意", "Rot risk": "劣化リスク", noise: "ノイズ" },
+    id: { Clean: "Bersih", Watch: "Pantau", "Rot risk": "Risiko degradasi", noise: "derau" },
+    hi: { Clean: "स्वच्छ", Watch: "निगरानी", "Rot risk": "क्षरण जोखिम", noise: "शोर" },
+    ar: { Clean: "نظيف", Watch: "مراقبة", "Rot risk": "خطر التدهور", noise: "ضوضاء" },
+  };
+  function translateFor(text, lang) {
+    if (!text || lang === "en") return null;
+    const trimmed = String(text).trim();
+    if (!trimmed) return null;
+    const rotMatch = trimmed.match(/^(Clean|Watch|Rot risk) · ([\d.]+)% noise$/);
+    if (rotMatch && ROT_LABELS[lang]) {
+      const r = ROT_LABELS[lang];
+      const localized = `${r[rotMatch[1]] || rotMatch[1]} · ${rotMatch[2]}% ${r.noise}`;
+      return text.replace(trimmed, localized);
+    }
+    if (lang === "zh") return translate(text);
+    const dict = EXTRA[lang];
+    if (!dict) return null;
+    const hit = dict[trimmed];
+    return hit ? text.replace(trimmed, hit) : null;
+  }
   const originals = new WeakMap();
   let language = "en", scheduled = false;
   // the conversation itself is never translated, only the chrome around it (the welcome page, the folded work's
   // summaries, the footers of replies)
   const excluded = "#log .say,#log .you,#log .step,code,pre,.math,textarea,.file-name,.commit-row,"
-    + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw";
-  const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
-    + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
+    + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw,"
+    + "[data-no-i18n]";
+  const roots = "#side,#head,#ctx-popover,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,"
+    + "#log .welcome,#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
     + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
   function update() {
     scheduled = false;
@@ -532,26 +1033,28 @@
         const node = walker.currentNode;
         if (node.parentElement?.closest(excluded)) continue;
         let source = originals.get(node) || node.nodeValue;
-        if (node.nodeValue !== source && node.nodeValue !== translate(source)) source = node.nodeValue;
-        const translated = translate(source);
-        if (!translated) continue;
-        originals.set(node, source);
-        const value = language === "zh" ? translated : source;
-        if (node.nodeValue !== value) node.nodeValue = value;
+        const translated = translateFor(source, language);
+        if (translated) {
+          originals.set(node, source);
+          if (node.nodeValue !== translated) node.nodeValue = translated;
+        } else if (originals.has(node) && node.nodeValue !== source) {
+          node.nodeValue = source;
+        }
       }
       for (const node of root.querySelectorAll("[placeholder],[aria-label],[title]")) {
         if (node.closest(excluded)) continue;
         for (const key of ["placeholder", "aria-label", "title"]) {
           const originalKey = "data-i18n-" + key;
           const now = node.getAttribute(key);
-          let original = node.getAttribute(originalKey) || now;
-          // set anew by the page since (a tooltip that says what is current): that is the original now
-          if (now !== null && now !== original && now !== translate(original)) original = now;
-          // a tooltip with a key in it ("Hide the sidebar (⌘B)") is found by pattern, as text is
-          const to = original === null ? null : translate(original);
-          if (!to) { if (node.hasAttribute(originalKey)) node.removeAttribute(originalKey); continue; }
-          node.setAttribute(originalKey, original);
-          node.setAttribute(key, language === "zh" ? to : original);
+          const original = node.getAttribute(originalKey) || now;
+          if (original === null) continue;
+          const to = translateFor(original, language);
+          if (to) {
+            node.setAttribute(originalKey, original);
+            if (now !== to) node.setAttribute(key, to);
+          } else if (node.hasAttribute(originalKey)) {
+            if (now !== original) node.setAttribute(key, original);
+          }
         }
       }
     }
@@ -560,9 +1063,12 @@
     if (!scheduled) { scheduled = true; requestAnimationFrame(update); }
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  window.freehandLocales = LOCALE_LIST;
+  window.freehandTranslate = (text) => translateFor(text, language) || text;
   window.freehandLanguage = (value) => {
-    language = value;
-    document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
+    language = LOCALE_TAGS[value] ? value : "en";
+    document.documentElement.lang = LOCALE_TAGS[language] || "en";
+    document.documentElement.dir = RTL_LOCALES.has(language) ? "rtl" : "ltr";
     update();
   };
 })();

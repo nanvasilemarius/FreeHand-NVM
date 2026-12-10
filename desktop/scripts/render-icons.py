@@ -23,6 +23,9 @@ def main():
     icon = Image.open(io.BytesIO(data)).convert("RGBA")
     (ROOT / OUTPUTS[0]).parent.mkdir(parents=True, exist_ok=True)
     icon.save(ROOT / OUTPUTS[0])
+    # Multi-resolution Windows icon for desktop/win/ resources; keep icons.json schema intact for PNG checks.
+    ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    icon.save(ROOT / "desktop/build/icon.ico", format="ICO", sizes=ico_sizes)
 
     # macOS does not add its own safe area; preserve the 824 px tile and its 100 px margins.
     tile = icon.resize((824, 824), Image.Resampling.LANCZOS)

@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -21,7 +22,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-from freehand import modelmetadata
+from freehand import filelock, modelmetadata
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
@@ -86,6 +87,17 @@ SERVICES: dict[str, dict[str, Any]] = {
              "api_base": "https://api.groq.com/openai/v1", "model": "openai/gpt-oss-120b"},
     "mistral": {"label": "Mistral", "provider": providers.CHAT, "api_key_env": "MISTRAL_API_KEY",
                 "api_base": "https://api.mistral.ai/v1", "model": "mistral-large-4"},
+    "together": {"label": "Together AI", "provider": providers.CHAT, "api_key_env": "TOGETHER_API_KEY",
+                 "api_base": "https://api.together.xyz/v1", "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo"},
+    "fireworks": {"label": "Fireworks AI", "provider": providers.CHAT, "api_key_env": "FIREWORKS_API_KEY",
+                  "api_base": "https://api.fireworks.ai/inference/v1",
+                  "model": "accounts/fireworks/models/deepseek-v3p1"},
+    "cerebras": {"label": "Cerebras", "provider": providers.CHAT, "api_key_env": "CEREBRAS_API_KEY",
+                 "api_base": "https://api.cerebras.ai/v1", "model": "qwen-3-32b"},
+    "huggingface": {"label": "Hugging Face Inference", "provider": providers.CHAT, "api_key_env": "HF_TOKEN",
+                    "api_base": "https://router.huggingface.co/v1", "model": "Qwen/Qwen2.5-Coder-32B-Instruct"},
+    "nvidia": {"label": "NVIDIA NIM", "provider": providers.CHAT, "api_key_env": "NVIDIA_API_KEY",
+               "api_base": "https://integrate.api.nvidia.com/v1", "model": "meta/llama-3.3-70b-instruct"},
     # A Bedrock API key is sent as the Anthropic SDK's key or a bearer token; both routes have no GET /models, and
     # which models an account may call depends on the account and its region, so the model is only a starting point.
     "bedrock": {"label": "Amazon Bedrock", "provider": providers.ANTHROPIC, "api_key_env": "AWS_BEARER_TOKEN_BEDROCK",
@@ -220,13 +232,12 @@ def _settings_lock() -> Iterator[None]:
     home = auth.home()
     home.mkdir(parents=True, exist_ok=True)
     with open(home / "config.lock", "a+") as f:
-        if fcntl:
-            fcntl.flock(f, fcntl.LOCK_EX)
+        locked = filelock.lock_file(f, exclusive=True, blocking=True)
         try:
             yield
         finally:
-            if fcntl:
-                fcntl.flock(f, fcntl.LOCK_UN)
+            if locked:
+                filelock.unlock_file(f)
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -604,32 +615,68 @@ def project_path(info: dict[str, Any]) -> str | None:
     return info.get("project", info.get("cwd"))
 
 
+_INFO_CACHE_LOCK = threading.Lock()
+_INFO_CACHE: dict[Path, tuple[tuple[int, int, int, int, int, int, int, int], dict[str, Any]]] = {}
+_INFO_CACHE_MAX = 2048
+
+
+def _stat_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (-1, -1)
+
+
 def info(d: Path) -> dict[str, Any]:
+    s_sig = _stat_sig(d / "session.json")
+    if s_sig[0] < 0:
+        with _INFO_CACHE_LOCK:
+            _INFO_CACHE.pop(d, None)
+        return {}
+    m_sig = _stat_sig(d / ".state" / "meta.json")
+    msg_sig = _stat_sig(d / "messages.json")
+    t_sig = _stat_sig(d / "transcript.json")
+    sig = (*s_sig, *m_sig, *msg_sig, *t_sig)
+    with _INFO_CACHE_LOCK:
+        cached = _INFO_CACHE.get(d)
+        if cached is not None and cached[0] == sig:
+            out = dict(cached[1])
+            out["meta"] = dict(out["meta"])
+            return out
     try:
         data = json.loads((d / "session.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, OSError):
         return {}
     if not isinstance(data, dict):
         return {}
     try:
         meta = json.loads((d / ".state" / "meta.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, OSError):
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
     data["turns"] = meta.get("turn", 0)
-    data["updated"] = (d / ".state" / "meta.json").stat().st_mtime if meta else (d / "session.json").stat().st_mtime
+    data["updated"] = (m_sig[0] / 1e9) if (meta and m_sig[0] >= 0) else (s_sig[0] / 1e9)
     # when the person last sent a message: what lists are ordered by, so a session does not move while it works
     try:
         records = json.loads((d / "messages.json").read_text(encoding="utf-8"))
         data["asked"] = float(records[-1]["time"]) if records else 0.0
         data["has_messages"] = bool(records)
-    except (FileNotFoundError, ValueError, KeyError, TypeError, IndexError):
+    except (FileNotFoundError, ValueError, KeyError, TypeError, IndexError, OSError):
         data["asked"], data["has_messages"] = 0.0, False
     data["asked"] = data["asked"] or data["updated"]
     data["title"] = data.get("title") or first_user_text(d)
     data["path"] = d
     data["meta"] = meta
+    with _INFO_CACHE_LOCK:
+        if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+            # Evict oldest inserted quarter to keep memory strictly bounded.
+            for old in list(_INFO_CACHE.keys())[: _INFO_CACHE_MAX // 4]:
+                _INFO_CACHE.pop(old, None)
+        stored = dict(data)
+        stored["meta"] = dict(meta)
+        _INFO_CACHE[d] = (sig, stored)
     return data
 
 
@@ -745,13 +792,21 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
 def trash(d: Path) -> Path:
     """Take a session out of every list by moving it to trash/ under Freehand's home (as the web's delete does):
     not deleted, so a mistake can be undone by moving it back. Refused while a turn runs in it elsewhere."""
-    import fcntl
-    # Taken even when no turn has made the lock file yet (a branch that never ran), and held until the folder has
-    # moved: a turn starting meanwhile in another Freehand is refused instead of writing into it.
+    # Taken even when no turn has made the lock file yet (a branch that never ran): a turn running in another
+    # Freehand is refused instead of racing with the move. On Windows, close the lock handle before moving *d*.
     (d / ".state").mkdir(exist_ok=True)
+    if os.name == "nt":
+        with open(d / ".state" / "session.lock", "a+") as f:
+            try:
+                filelock.lock_file(f, exclusive=True, blocking=False)
+            except BlockingIOError:
+                raise RuntimeError("the model is working in that session in another Freehand; stop it there "
+                                   "first") from None
+            filelock.unlock_file(f)
+        return _move_to_trash(d)
     with open(d / ".state" / "session.lock", "a+") as f:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.lock_file(f, exclusive=True, blocking=False)
         except BlockingIOError:
             raise RuntimeError("the model is working in that session in another Freehand; stop it there "
                                "first") from None

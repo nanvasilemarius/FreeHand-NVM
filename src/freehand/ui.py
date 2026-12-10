@@ -22,30 +22,43 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rich import box
-from rich._loop import loop_first
-from rich.console import COLOR_SYSTEMS, Console, Group
-from rich.containers import Lines
-from rich.markdown import (
-    CodeBlock,
-    Heading,
-    HorizontalRule,
-    ListItem,
-    Markdown,
-    TableElement,
-)
-from rich.padding import Padding
-from rich.segment import Segment
-from rich.syntax import Syntax
-from rich.table import Table
-from rich.text import Text
+try:
+    from rich import box
+    from rich._loop import loop_first
+    from rich.console import COLOR_SYSTEMS, Console, Group
+    from rich.containers import Lines
+    from rich.markdown import (
+        CodeBlock,
+        Heading,
+        HorizontalRule,
+        ListItem,
+        Markdown,
+        TableElement,
+    )
+    from rich.padding import Padding
+    from rich.segment import Segment
+    from rich.syntax import Syntax
+    from rich.table import Table
+    from rich.text import Text
+except ImportError:
+    # Web/headless callers use pure helpers in ui.py without requiring the terminal TUI stack.
+    box = loop_first = COLOR_SYSTEMS = Console = Group = Lines = None  # type: ignore[assignment]
+    Padding = Segment = Syntax = Table = Text = None  # type: ignore[assignment]
 
-from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
-                      usercommands)
+    class _RichStub:
+        elements: dict[str, Any] = {}
+
+    CodeBlock = Heading = HorizontalRule = ListItem = Markdown = TableElement = _RichStub  # type: ignore[assignment,misc]
+
+from freehand import (__version__, cli, connections, export, hooks, inputs, meter, session, usercommands)
+try:
+    from freehand import brand, style, tui
+    from freehand.terminal_theme import TerminalTheme
+except ImportError:
+    brand = style = tui = TerminalTheme = None  # type: ignore[assignment]
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
-from freehand.terminal_theme import TerminalTheme
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")      # offered for a model whose levels are not known
 # the commands as /help groups them; the `/` menu lists them in this order
@@ -91,7 +104,7 @@ GATEWAY_DOC = "https://github.com/microsoft/FreeHand/blob/main/docs/gateway.md"
 # the thread: a turn hangs off one vertical line; each step is a branch, the turn's receipt closes it
 DOT, PIPE, BRANCH, CLOSE = "●", " │", " ├─ ", " ╰─ "
 ELBOW = INDENT = " │    "                              # tool output and diffs, under the thread
-FRAMES = tui.SPIN
+FRAMES = tui.SPIN if tui is not None else "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FAILED_LINES, FAILED_SHOWN = 8, 3                      # of a failed command's output; failed commands per run
 TAIL_LINES = 4                                         # of a running command's output, under the activity line
 WAIT_NOTE_S = 5.0                                      # seconds without a byte back before "Waiting for …"
@@ -478,7 +491,7 @@ def tail_lines(body: str, limit: int, hint: str = "") -> list[str]:
     return [f"… +{len(lines) - limit + 1} earlier lines{hint}"] + lines[-(limit - 1):]
 
 
-_rich_wrap = Text.wrap
+_rich_wrap = Text.wrap if Text is not None else None
 
 
 def _wrap(self: Text, console: Console, width: int, **kwargs: Any) -> Lines:
@@ -511,7 +524,8 @@ def _wrap(self: Text, console: Console, width: int, **kwargs: Any) -> Lines:
     return out
 
 
-Text.wrap = _wrap  # type: ignore[method-assign]
+if Text is not None:
+    Text.wrap = _wrap  # type: ignore[method-assign]
 
 
 def gutter(console: Console, mark: Text, body: Any, rest: Text | None = None) -> Text:
@@ -3086,11 +3100,28 @@ def efforts_text(offered: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
-def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
+def models_reply(cfg: dict[str, Any], *, cached_only: bool = False) -> dict[str, Any]:
     """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
-    listed model takes at this service."""
-    models = offered_models(cfg)
-    return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
+    listed model takes at this service. When *cached_only* is True, return cached/saved models immediately without
+    blocking on remote HTTPS and trigger a background refresh."""
+    stale = False
+    if cached_only:
+        saved = connections.saved_models(cfg)
+        if saved is not None:
+            models = list(saved)
+        else:
+            hit = _models_seen.get(models_key(cfg))
+            warm_models(cfg)
+            if hit is not None:
+                models = list(hit[1])
+                stale = (time.time() - hit[0]) >= MODELS_FRESH_S
+            else:
+                cur = cfg.get("model")
+                models = [cur] if isinstance(cur, str) and cur else []
+                stale = True
+    else:
+        models = offered_models(cfg)
+    return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg), "stale": stale,
             "efforts": {name: session.model_efforts(cfg, name) for name in models if isinstance(name, str)}}
 
 

@@ -11,8 +11,13 @@ import time
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.history import FileHistory
+try:
+    from prompt_toolkit.completion import Completer, Completion
+    from prompt_toolkit.history import FileHistory
+except ImportError:
+    Completer = object  # type: ignore[assignment,misc]
+    Completion = object  # type: ignore[assignment,misc]
+    FileHistory = object  # type: ignore[assignment,misc]
 
 from freehand.runtime.agent import image_part, truncate_middle
 from freehand.session import GIT
@@ -282,6 +287,25 @@ def shown_so_far(chunks: list[bytes], limit: int = 200_000) -> str:
 
 
 def stop_shell(proc: Any) -> None:
+    if os.name == "nt":
+        try:
+            proc.terminate()
+            proc.wait(2)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        try:
+            proc.wait(2)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     import signal
     try:
         os.killpg(proc.pid, signal.SIGTERM)

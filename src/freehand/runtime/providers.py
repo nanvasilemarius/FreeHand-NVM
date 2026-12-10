@@ -40,10 +40,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 try:                                   # imported as freehand.runtime.providers
-    from . import auth as _auth
+    from . import auth as _auth, tls_pqc as _tls_pqc
     from .calltrace import mark_cache_points
 except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
+    import tls_pqc as _tls_pqc  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
 COPILOT = "copilot"
@@ -567,7 +568,7 @@ def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
             # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
             return self.do_open(_HTTPSConn, req, context=self._context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(context=_tls_pqc.create_tls_context()))
 
 
 class _TrackedNetStream:
@@ -633,7 +634,8 @@ def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], r
                 finally:
                     agent._resp = None
     except urllib.error.HTTPError as exc:
-        raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace"), _retry_after(exc.headers)) from None
+        body_text = exc.read(256 * 1024).decode("utf-8", "replace")
+        raise HTTPStatusError(exc.code, body_text, _retry_after(exc.headers)) from None
 
 
 # ----------------------------------------------------------------------------------------------------------------- #
@@ -770,17 +772,37 @@ def _merge_stream_list(acc: list[dict[str, Any]], incoming: Any) -> None:
             acc.append(dict(item))
 
 
-def _chat_mark_anthropic_cache(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """OpenRouter forwards Anthropic `cache_control` breakpoints on `anthropic/*` models."""
+def _anthropic_cache_control(cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Anthropic ephemeral cache_control block, honoring opt-in 1h extended TTL."""
+    ttl = str((cfg or {}).get("cache_ttl") or "").strip().lower()
+    return {"type": "ephemeral", "ttl": "1h"} if ttl == "1h" else {"type": "ephemeral"}
+
+
+def _chat_mark_anthropic_cache(
+    messages: list[dict[str, Any]],
+    request_ends: list[int] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Mark static base + rolling breakpoints for Anthropic models behind OpenRouter/OpenAI-compatible gateways."""
     out = [dict(m) for m in messages]
-    targets = [0] + ([len(out) - 1] if len(out) > 1 else [])
-    for idx in targets:
+    if not out:
+        return out
+    cc = _anthropic_cache_control(cfg)
+    targets: list[int] = [0]
+    if request_ends:
+        for end in sorted(set(request_ends), reverse=True):
+            idx = min(max(0, end), len(out) - 1)
+            if idx not in targets and len(targets) < 3:
+                targets.append(idx)
+    if len(out) > 1 and (len(out) - 1) not in targets:
+        targets.append(len(out) - 1)
+    for idx in sorted(set(targets))[:4]:
         c = out[idx].get("content")
         if isinstance(c, str) and c:
-            out[idx] = {**out[idx], "content": [{"type": "text", "text": c, "cache_control": {"type": "ephemeral"}}]}
+            out[idx] = {**out[idx], "content": [{"type": "text", "text": c, "cache_control": dict(cc)}]}
         elif isinstance(c, list) and c and isinstance(c[-1], dict) and "cache_control" not in c[-1]:
             blocks = list(c)
-            blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+            blocks[-1] = {**blocks[-1], "cache_control": dict(cc)}
             out[idx] = {**out[idx], "content": blocks}
     return out
 
@@ -934,11 +956,17 @@ class Chat:
                 # A tool result the model wrote as content parts is refused by a gateway that wants a
                 # string there; the transcript keeps what the model wrote.
                 messages.append({**it, "content": _plain(it.get("content"))} if role == "tool" else it)
-        if "openrouter.ai" in host and ("anthropic/" in raw or slug.startswith("claude-")):
-            messages = _chat_mark_anthropic_cache(messages)
+        if ("anthropic/" in raw or slug.startswith("claude-")) and (
+            "openrouter.ai" in host or bool(cfg.get("gateway")) or host in ("localhost", "127.0.0.1")
+        ):
+            messages = _chat_mark_anthropic_cache(messages, getattr(agent, "request_ends", None), cfg)
         stream = bool(cfg.get("stream", True))
         body: dict[str, Any] = {"model": deployment(cfg["model"], cfg.get("accounts")), "messages": messages,
                                 "tools": self.tools(agent.tools), "stream": stream}
+        if cfg.get("prompt_cache_key", True) and any(
+            h in host for h in ("openai.com", "azure.com", "localhost", "127.0.0.1")
+        ):
+            body["prompt_cache_key"] = agent.meta["session_id"]
         if stream and not getattr(agent, "_no_stream_options", False):
             body["stream_options"] = {"include_usage": True}
         if cfg.get("max_output_tokens"):
@@ -995,12 +1023,25 @@ class Chat:
     @staticmethod
     def usage(u: dict[str, Any]) -> dict[str, Any]:
         details = u.get("prompt_tokens_details") or {}
-        cached = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
-        written = int(details.get("cache_write_tokens") or 0)
+        cached = int(
+            details.get("cached_tokens")
+            or details.get("cache_read_input_tokens")
+            or u.get("prompt_cache_hit_tokens")
+            or u.get("cached_content_token_count")
+            or u.get("cache_read_input_tokens")
+            or 0
+        )
+        written = int(
+            details.get("cache_write_tokens")
+            or details.get("cache_creation_input_tokens")
+            or u.get("cache_creation_input_tokens")
+            or u.get("cache_write_tokens")
+            or 0
+        )
         out: dict[str, Any] = {
-            "input_tokens": int(u.get("prompt_tokens") or 0),
+            "input_tokens": int(u.get("prompt_tokens") or u.get("input_tokens") or 0),
             "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
-            "output_tokens": int(u.get("completion_tokens") or 0),
+            "output_tokens": int(u.get("completion_tokens") or u.get("output_tokens") or 0),
             "output_tokens_details": {"reasoning_tokens": int(
                 (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)},
         }
@@ -1251,7 +1292,8 @@ class Anthropic:
         cut = resp.get("stop_reason") in ("max_tokens", "refusal")
         for b in blocks:
             if b.get("type") == "tool_use":
-                calls.append({"call_id": b.get("id"), "name": b.get("name"), "arguments": json.dumps(b.get("input")),
+                calls.append({"call_id": b.get("id"), "name": b.get("name"),
+                              "arguments": json.dumps(b.get("input"), sort_keys=True),
                               "invalid": "the response was cut off before this call was complete; it was not run"
                               if cut else None})
         return ([{"role": "assistant", "content": blocks}] if blocks else []), calls, text
@@ -1381,7 +1423,11 @@ class Anthropic:
                     mime = image_mime(head)
                     if not mime:
                         return unavailable(f"{raw!r} is not a supported PNG, JPEG, GIF or WEBP image.")
-                    data = head + f.read()
+                    max_bytes = 20 * 1024 * 1024
+                    rest = f.read(max_bytes + 1 - len(head))
+                    if len(head) + len(rest) > max_bytes:
+                        return unavailable(f"{raw!r} exceeds the 20 MB image size limit.")
+                    data = head + rest
             except (OSError, ValueError, RuntimeError) as exc:
                 return unavailable(f"could not read {raw!r}: {exc}")
             return {"type": "image", "source": {"type": "base64", "media_type": mime,
@@ -1416,7 +1462,7 @@ class Anthropic:
             for i, m in enumerate(messages)]
         params: dict[str, Any] = {
             "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
-            "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
+            "tools": self.tools(agent.tools), "cache_control": _anthropic_cache_control(cfg),
         }
         effort = str(cfg.get("reasoning_effort") or "medium")
         if not old and effort in ("none", "off"):    # Claude has no "none" effort: thinking is turned off instead

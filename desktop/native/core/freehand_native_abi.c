@@ -1,0 +1,353 @@
+/**
+ * @file desktop/native/core/freehand_native_abi.c
+ * @created 2026-12-10
+ * @modified 2026-12-10
+ * @license MIT (FreeHand contributors)
+ *
+ * @summary
+ *   Implements the 11 exported versioned C ABI v1 entry points bridging FreeHand's pure ISO C99
+ *   core modules into Python via standard-library ctypes with strict struct-size checks.
+ *
+ * @role        native-core-abi
+ * @invariants  zero OS headers | zero heap allocation | zero banned libc | <= 50 NLOC per function
+ * @connects    freehand_native_abi.h -> this -> freehand_core.dll / libfreehand_core.so
+ * @depends
+ *   - freehand_native_abi.h: public ABI v1 declarations and fixed-width structs.
+ * @verified_by desktop/native/tests/test_freehand_native_core.c & tests/test_native_core_binding.py
+ * @abi         ISO C99 C-ABI v1
+ */
+
+#include "freehand_native_abi.h"
+
+uint32_t freehand_abi_version(void)
+{
+    return (uint32_t)FREEHAND_NATIVE_ABI_VERSION;
+}
+
+uint32_t freehand_abi_compute_context_budget(
+    const freehand_abi_context_input_t *input,
+    size_t input_struct_size,
+    freehand_abi_context_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    /* Core input struct mapped from ABI payload. */
+    freehand_context_budget_input_t core_in;
+    /* Core output report struct. */
+    freehand_context_budget_report_t core_out;
+    /* Core call status. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+
+    if ((input == NULL) || (report_out == NULL)
+            || (input_struct_size != sizeof(*input)) || (report_struct_size != sizeof(*report_out))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    (void)freehand_zero_memory(&core_in, sizeof(core_in), sizeof(core_in));
+    core_in.system_tokens = input->system_tokens;
+    core_in.messages_tokens = input->messages_tokens;
+    core_in.tool_calls_tokens = input->tool_calls_tokens;
+    core_in.tool_outputs_tokens = input->tool_outputs_tokens;
+    core_in.reasoning_tokens = input->reasoning_tokens;
+    core_in.window_tokens = input->window_tokens;
+    core_in.reserve_tokens = input->reserve_tokens;
+    core_in.effective_cap_percent = input->effective_cap_percent;
+    status = freehand_compute_context_budget(&core_in, &core_out);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    report_out->total_used_tokens = core_out.total_used_tokens;
+    report_out->usable_window_tokens = core_out.usable_window_tokens;
+    report_out->free_headroom_tokens = core_out.free_headroom_tokens;
+    report_out->effective_window_tokens = core_out.effective_window_tokens;
+    report_out->used_percent_tenths = core_out.used_percent_tenths;
+    report_out->effective_used_percent_tenths = core_out.effective_used_percent_tenths;
+    report_out->noise_ratio_tenths = core_out.noise_ratio_tenths;
+    report_out->rot_risk_level = core_out.rot_risk_level;
+    report_out->is_near_limit = core_out.is_near_limit ? 1u : 0u;
+    report_out->is_overflowing = core_out.is_overflowing ? 1u : 0u;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_compute_cache_economics(
+    const freehand_abi_cache_input_t *input,
+    size_t input_struct_size,
+    freehand_abi_cache_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    /* Core cache economics input. */
+    freehand_cache_economics_input_t core_in;
+    /* Core cache economics report. */
+    freehand_cache_economics_report_t core_out;
+    /* Core call status. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+
+    if ((input == NULL) || (report_out == NULL)
+            || (input_struct_size != sizeof(*input)) || (report_struct_size != sizeof(*report_out))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    (void)freehand_zero_memory(&core_in, sizeof(core_in), sizeof(core_in));
+    core_in.input_tokens = input->input_tokens;
+    core_in.cached_read_tokens = input->cached_read_tokens;
+    core_in.cache_write_tokens = input->cache_write_tokens;
+    core_in.remaining_after_prune_tokens = input->remaining_after_prune_tokens;
+    core_in.pruned_tokens = input->pruned_tokens;
+    core_in.input_rate_microdollars_per_million = input->input_rate_microdollars_per_million;
+    core_in.cached_rate_microdollars_per_million = input->cached_rate_microdollars_per_million;
+    core_in.write_rate_microdollars_per_million = input->write_rate_microdollars_per_million;
+    core_in.elapsed_seconds = input->elapsed_seconds;
+    core_in.ttl_seconds = input->ttl_seconds;
+    core_in.matched_prefix_frames = input->matched_prefix_frames;
+    status = freehand_compute_cache_economics(&core_in, &core_out);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    report_out->ttl_remaining_seconds = core_out.ttl_remaining_seconds;
+    report_out->saved_microdollars = core_out.saved_microdollars;
+    report_out->prune_bust_microdollars = core_out.prune_bust_microdollars;
+    report_out->is_cache_hot = core_out.is_cache_hot ? 1u : 0u;
+    report_out->cache_hit_tenths = core_out.cache_hit_tenths;
+    report_out->prune_breakeven_turns = core_out.prune_breakeven_turns;
+    report_out->is_prune_economical = core_out.is_prune_economical ? 1u : 0u;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_longest_prefix_match(
+    const uint64_t *previous_lo,
+    const uint64_t *previous_hi,
+    uint32_t previous_count,
+    const uint64_t *current_lo,
+    const uint64_t *current_hi,
+    const uint32_t *current_tokens,
+    uint32_t current_count,
+    uint32_t *matched_frames_out,
+    uint64_t *matched_tokens_out
+)
+{
+    /* Minimum frame count across both arrays. */
+    uint32_t limit = (previous_count < current_count) ? previous_count : current_count;
+    /* Current frame index. */
+    uint32_t index = 0u;
+    /* Running matched token total. */
+    uint64_t matched_tokens = 0u;
+
+    if ((matched_frames_out == NULL) || (matched_tokens_out == NULL)) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    *matched_frames_out = 0u;
+    *matched_tokens_out = 0u;
+    if (limit == 0u) {
+        return (uint32_t)FREEHAND_STATUS_OK;
+    }
+    if ((previous_lo == NULL) || (previous_hi == NULL)
+            || (current_lo == NULL) || (current_hi == NULL) || (current_tokens == NULL)) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    for (index = 0u; index < limit; index++) {
+        if ((previous_lo[index] != current_lo[index]) || (previous_hi[index] != current_hi[index])) {
+            break;
+        }
+        matched_tokens += (uint64_t)current_tokens[index];
+    }
+    *matched_frames_out = index;
+    *matched_tokens_out = matched_tokens;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_clean_terminal_output(
+    const char *raw_input,
+    size_t raw_input_length,
+    char *clean_output,
+    size_t clean_output_capacity,
+    size_t *clean_output_length_out,
+    size_t *stripped_bytes_out
+)
+{
+    return (uint32_t)freehand_clean_terminal_output_utf8(
+        raw_input,
+        raw_input_length,
+        clean_output,
+        clean_output_capacity,
+        clean_output_length_out,
+        stripped_bytes_out
+    );
+}
+
+uint32_t freehand_abi_validate_usage_sample(
+    const freehand_abi_usage_sample_t *raw_sample,
+    size_t raw_struct_size,
+    freehand_abi_usage_sample_t *clean_out,
+    size_t clean_struct_size
+)
+{
+    /* Core raw sample. */
+    freehand_usage_sample_t core_in;
+    /* Core validated sample. */
+    freehand_usage_sample_t core_out;
+    /* Core status code. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+
+    if ((raw_sample == NULL) || (clean_out == NULL)
+            || (raw_struct_size != sizeof(*raw_sample)) || (clean_struct_size != sizeof(*clean_out))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    core_in.input_tokens = raw_sample->input_tokens;
+    core_in.output_tokens = raw_sample->output_tokens;
+    core_in.cost_microdollars = raw_sample->cost_microdollars;
+    core_in.window_used_tenths = raw_sample->window_used_tenths;
+    core_in.window_minutes = raw_sample->window_minutes;
+    status = freehand_validate_usage_sample(&core_in, &core_out);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    clean_out->input_tokens = core_out.input_tokens;
+    clean_out->output_tokens = core_out.output_tokens;
+    clean_out->cost_microdollars = core_out.cost_microdollars;
+    clean_out->window_used_tenths = core_out.window_used_tenths;
+    clean_out->window_minutes = core_out.window_minutes;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_sanitize_usage_note(
+    const char *raw_note,
+    char *clean_out,
+    size_t clean_capacity
+)
+{
+    return (uint32_t)freehand_sanitize_usage_note(raw_note, clean_out, clean_capacity);
+}
+
+uint64_t freehand_abi_compute_keyword_bloom(
+    const char *text_bytes,
+    size_t text_length
+)
+{
+    return freehand_compute_keyword_bloom_u64(text_bytes, text_length);
+}
+
+static freehand_status_t freehand_load_entries_into_stack(
+    const freehand_offline_stack_entry_t *entries,
+    uint32_t entry_count,
+    size_t entry_struct_size,
+    freehand_offline_stack_t *stack_out
+)
+{
+    /* Entry loop index. */
+    uint32_t index = 0u;
+
+    if ((entry_struct_size != sizeof(freehand_offline_stack_entry_t))
+            || (entry_count > (uint32_t)FREEHAND_CACHE_STACK_CAPACITY)) {
+        return FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    if ((entry_count > 0u) && (entries == NULL)) {
+        return FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    (void)freehand_zero_memory(stack_out, sizeof(*stack_out), sizeof(*stack_out));
+    stack_out->count = entry_count;
+    for (index = 0u; index < entry_count; index++) {
+        stack_out->entries[index] = entries[index];
+    }
+    return FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_serialize_offline_stack(
+    const freehand_offline_stack_entry_t *entries,
+    uint32_t entry_count,
+    size_t entry_struct_size,
+    uint8_t *buffer_out,
+    size_t buffer_capacity,
+    size_t *bytes_written_out
+)
+{
+    /* Bounded stack staging struct. */
+    freehand_offline_stack_t stack;
+    /* Load status code. */
+    freehand_status_t status = freehand_load_entries_into_stack(entries, entry_count, entry_struct_size, &stack);
+
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    return (uint32_t)freehand_serialize_offline_stack(&stack, buffer_out, buffer_capacity, bytes_written_out);
+}
+
+uint32_t freehand_abi_deserialize_offline_stack(
+    const uint8_t *buffer_bytes,
+    size_t buffer_length,
+    freehand_offline_stack_entry_t *entries_out,
+    uint32_t entries_capacity,
+    size_t entry_struct_size,
+    uint32_t *entry_count_out
+)
+{
+    /* Deserialized offline stack. */
+    freehand_offline_stack_t stack;
+    /* Core status code. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+    /* Entry copy index. */
+    uint32_t index = 0u;
+
+    if ((entries_out == NULL) || (entry_count_out == NULL)
+            || (entry_struct_size != sizeof(freehand_offline_stack_entry_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    status = freehand_deserialize_offline_stack(buffer_bytes, buffer_length, &stack);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    if (stack.count > entries_capacity) {
+        return (uint32_t)FREEHAND_STATUS_BUFFER_TOO_SMALL;
+    }
+    for (index = 0u; index < stack.count; index++) {
+        entries_out[index] = stack.entries[index];
+    }
+    *entry_count_out = stack.count;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_smart_select_stack(
+    const freehand_offline_stack_entry_t *entries,
+    uint32_t entry_count,
+    size_t entry_struct_size,
+    uint64_t query_bloom_u64,
+    uint64_t token_budget,
+    uint32_t keep_recent_frames,
+    uint32_t is_cache_hot,
+    uint8_t *keep_mask_out,
+    uint32_t keep_mask_capacity,
+    freehand_abi_smart_select_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    /* Bounded stack staging struct. */
+    freehand_offline_stack_t stack;
+    /* Core selection report. */
+    freehand_smart_select_report_t core_report;
+    /* Intermediate status code. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+
+    if ((report_out == NULL) || (report_struct_size != sizeof(*report_out))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    status = freehand_load_entries_into_stack(entries, entry_count, entry_struct_size, &stack);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    status = freehand_smart_select_stack_frames(
+        &stack,
+        query_bloom_u64,
+        token_budget,
+        keep_recent_frames,
+        is_cache_hot != 0u,
+        keep_mask_out,
+        keep_mask_capacity,
+        &core_report
+    );
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    report_out->selected_tokens = core_report.selected_tokens;
+    report_out->offloaded_tokens = core_report.offloaded_tokens;
+    report_out->selected_count = core_report.selected_count;
+    report_out->offloaded_count = core_report.offloaded_count;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}

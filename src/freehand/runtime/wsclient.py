@@ -15,7 +15,15 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+try:
+    from . import tls_pqc as _tls_pqc
+except ImportError:
+    import tls_pqc as _tls_pqc  # type: ignore[no-redef]
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_HANDSHAKE_BYTES = 64 * 1024
+MAX_HANDSHAKE_BODY_BYTES = 256 * 1024
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 
 class HandshakeError(Exception):
@@ -54,7 +62,7 @@ def _connect(host: str, port: int, scheme: str, timeout: float,
     if on_socket is not None:
         on_socket(raw)
     if p.scheme == "https":
-        raw = ssl.create_default_context().wrap_socket(raw, server_hostname=phost)
+        raw = _tls_pqc.create_tls_context().wrap_socket(raw, server_hostname=phost)
         if on_socket is not None:
             on_socket(raw)
     authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
@@ -63,18 +71,18 @@ def _connect(host: str, port: int, scheme: str, timeout: float,
         creds = f"{urllib.parse.unquote(p.username)}:{urllib.parse.unquote(p.password or '')}".encode("utf-8")
         req.append("Proxy-Authorization: Basic " + base64.b64encode(creds).decode("ascii"))
     raw.sendall(("\r\n".join(req) + "\r\n\r\n").encode("utf-8"))
-    buf = b""
+    buf = bytearray()
     while not buf.endswith(b"\r\n\r\n"):
         # Read 1 byte at a time so we never consume tunnel payload bytes past the CONNECT header boundary.
         chunk = raw.recv(1)
         if not chunk:
             raw.close()
             raise Closed("the proxy closed during CONNECT")
-        buf += chunk
-        if len(buf) > 65536:
+        buf.extend(chunk)
+        if len(buf) > MAX_HANDSHAKE_BYTES:
             raw.close()
             raise Closed("proxy CONNECT response too large")
-    first = buf.split(b"\r\n", 1)[0].decode("latin-1")
+    first = bytes(buf).split(b"\r\n", 1)[0].decode("latin-1")
     parts = first.split()
     code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     if code != 200:
@@ -92,12 +100,13 @@ class WebSocket:
         host, port = u.hostname or "", u.port or (443 if secure else 80)
         ht = min(timeout, handshake_timeout)
         raw = _connect(host, port, u.scheme, ht, on_socket=on_socket)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
+        self.sock = _tls_pqc.create_tls_context().wrap_socket(raw, server_hostname=host) if secure else raw
         if secure and on_socket is not None:
             on_socket(self.sock)
         self.sock.settimeout(ht)
         self._send_lock = threading.Lock()
-        self._buf = b""
+        self._buf = bytearray()
+        self._pos = 0
         self.closed = False
         try:
             key = base64.b64encode(os.urandom(16)).decode()
@@ -106,25 +115,33 @@ class WebSocket:
                      f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
             lines += [f"{k}: {v}" for k, v in headers.items()]
             self.sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8"))
-            while b"\r\n\r\n" not in self._buf:
+            sep = -1
+            while True:
+                sep = self._buf.find(b"\r\n\r\n")
+                if sep != -1:
+                    break
+                if len(self._buf) > MAX_HANDSHAKE_BYTES:
+                    raise Closed("the server handshake header is too large")
                 chunk = self.sock.recv(65536)
                 if not chunk:
                     raise Closed("the connection closed during the handshake")
-                self._buf += chunk
-            head, _, self._buf = self._buf.partition(b"\r\n\r\n")
+                self._buf.extend(chunk)
+            head = bytes(self._buf[:sep])
+            del self._buf[:sep + 4]
             first, *rest = head.decode("latin-1").split("\r\n")
             got = {k.strip().lower(): v.strip() for k, _, v in (h.partition(":") for h in rest)}
             status = int(first.split()[1]) if len(first.split()) > 1 and first.split()[1].isdigit() else 0
             if status != 101:
-                body = self._buf
-                want = int(got.get("content-length") or 0)
+                body = bytearray(self._buf)
+                raw_len = got.get("content-length") or "0"
+                want = min(int(raw_len) if raw_len.isdigit() else 0, MAX_HANDSHAKE_BODY_BYTES)
                 while len(body) < want:
-                    chunk = self.sock.recv(65536)
+                    chunk = self.sock.recv(min(65536, want - len(body)))
                     if not chunk:
                         break
-                    body += chunk
+                    body.extend(chunk)
                 self.close()
-                raise HandshakeError(status, body.decode("utf-8", "replace"), got)
+                raise HandshakeError(status, bytes(body[:MAX_HANDSHAKE_BODY_BYTES]).decode("utf-8", "replace"), got)
             accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
             if got.get("sec-websocket-accept") != accept:
                 self.close()
@@ -152,16 +169,29 @@ class WebSocket:
             self.sock.sendall(head + mask + masked)
 
     def _read(self, n: int) -> bytes:
-        while len(self._buf) < n:
+        if n > MAX_MESSAGE_BYTES:
+            raise Closed("the server sent a frame larger than the allowed limit")
+        while len(self._buf) - self._pos < n:
+            if self._pos >= 65536 and self._pos * 2 >= len(self._buf):
+                del self._buf[:self._pos]
+                self._pos = 0
             chunk = self.sock.recv(65536)
             if not chunk:
                 raise Closed("the connection closed")
-            self._buf += chunk
-        out, self._buf = self._buf[:n], self._buf[n:]
+            self._buf.extend(chunk)
+        end = self._pos + n
+        out = bytes(self._buf[self._pos:end])
+        self._pos = end
+        if self._pos == len(self._buf):
+            self._buf.clear()
+            self._pos = 0
+        elif self._pos >= 65536 and self._pos * 2 >= len(self._buf):
+            del self._buf[:self._pos]
+            self._pos = 0
         return out
 
     def recv_json(self) -> Any:
-        message, opcode = b"", 0
+        message, opcode = bytearray(), 0
         while True:
             b1, b2 = self._read(2)
             n = b2 & 0x7F
@@ -169,6 +199,8 @@ class WebSocket:
                 n = struct.unpack("!H", self._read(2))[0]
             elif n == 127:
                 n = struct.unpack("!Q", self._read(8))[0]
+            if n > MAX_MESSAGE_BYTES or len(message) + n > MAX_MESSAGE_BYTES:
+                raise Closed("the server sent a message larger than the allowed limit")
             mask = self._read(4) if b2 & 0x80 else b""
             payload = self._read(n)
             if mask:
@@ -184,7 +216,7 @@ class WebSocket:
                 raise Closed(f"closed by the server ({code}) {payload[2:].decode('utf-8', 'replace')}".strip())
             if op in (0x1, 0x2):
                 opcode = op
-            message += payload
+            message.extend(payload)
             if b1 & 0x80:
                 return json.loads(message.decode("utf-8")) if opcode == 0x1 else None
 

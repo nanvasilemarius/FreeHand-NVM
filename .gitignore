@@ -17,3 +17,8 @@ node_modules/
 # Self-contained desktop CLI build output
 /desktop/runtime/
 /desktop/.pyinstaller/
+/desktop/native/build/
+*.WebView2/
+
+# Local private reference standards (not part of upstream/fork distribution)
+/docs/coding_standards_and_coding_principles/

@@ -84,13 +84,211 @@
 .draft-storage-status { display: block; color: #b42318; background: #fff1ed; border: 1px solid #f0c4b8;
   padding: 8px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 8px; text-align: left; }
 .draft-storage-status[hidden] { display: none; }
-:root { --user-font-size: 14px; }
-#input, #log .say, #log .user { font-size: var(--user-font-size); }
-:root[data-font="mono"] #input, :root[data-font="mono"] #log .say { font-family: ui-monospace, monospace; }
-:root[data-font="serif"] #input, :root[data-font="serif"] #log .say { font-family: Georgia, "Songti SC", serif; }
-:root[data-density="compact"] #sessions .row { padding-top: 3px; padding-bottom: 3px; }
-:root[data-density="compact"] .workbench { gap: 8px; }
-:root[data-density="compact"] #log > .user, :root[data-density="compact"] #log > .assistant { margin-top: 14px; }
+:root {
+  --user-font-size: 14px;
+  --user-font-scale: 1;
+  --user-font-sm: clamp(11px, calc(var(--user-font-size) * 0.88), 19px);
+  --user-font-xs: clamp(11px, calc(var(--user-font-size) * 0.82), 16px);
+  --user-font-lg: clamp(14px, calc(var(--user-font-size) * 1.12), 25px);
+  --user-font-code: clamp(11px, calc(var(--user-font-size) * 0.92), 20px);
+  --user-font-family: inherit;
+}
+
+/* Native select & option theme parity (prevents white-on-white WebView2 popups in dark mode) */
+select, dialog.settings select {
+  color-scheme: inherit;
+  background-color: var(--raised);
+  color: var(--ink);
+}
+select option, select optgroup {
+  background-color: var(--bg);
+  color: var(--ink);
+}
+
+/* Overflow-safe proportional typography across all UI component groups */
+body, dialog, dialog.settings, .workbench, #side {
+  font-size: var(--user-font-size);
+}
+dialog.settings {
+  --set-h: max(36px, calc(var(--user-font-size) * 2.55));
+}
+dialog.settings .tabs nav .settings-group { font-size: var(--user-font-xs); }
+dialog.settings .tabs nav button {
+  font-size: var(--user-font-size);
+  min-height: calc(var(--user-font-size) * 2.35);
+  height: auto;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+dialog.settings .pane h2 { font-size: clamp(18px, calc(var(--user-font-size) * 1.35), 30px); line-height: 1.25; }
+dialog.settings .pane h3,
+dialog.settings .section-head { font-size: var(--user-font-lg); line-height: 1.3; }
+dialog.settings p.lede,
+dialog.settings .workbench p.lede,
+dialog.settings .settings-actions .note { font-size: var(--user-font-sm); line-height: 1.5; }
+dialog.settings .fine-print { font-size: var(--user-font-xs); line-height: 1.45; }
+
+/* Responsive Settings rows & cards: wrap cleanly instead of clipping or escaping boxes */
+dialog.settings :is(.card, .wb-field, .appearance-row) {
+  font-size: var(--user-font-size);
+  min-height: max(56px, calc(var(--user-font-size) * 3.8));
+  height: auto;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+dialog.settings .card .what b,
+dialog.settings .wb-field > span,
+dialog.settings details.more-settings > summary {
+  font-size: var(--user-font-size);
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+dialog.settings .card .what span,
+dialog.settings .wb-field > span small,
+dialog.settings .card .value,
+dialog.settings .card .has,
+dialog.settings .card .count,
+dialog.settings .card .ask,
+dialog.settings .unit {
+  font-size: var(--user-font-sm);
+  line-height: 1.45;
+}
+dialog.settings .card .what code,
+dialog.settings .card .what .mono,
+dialog.settings div.tools,
+dialog.settings textarea,
+pre, code, .code {
+  font-size: var(--user-font-code);
+}
+
+/* Elastic buttons, segmented controls & selects: never clip or push text outside borders */
+.btn,
+dialog.settings .btn {
+  font-size: var(--user-font-sm);
+  height: auto;
+  min-height: var(--set-h, max(32px, calc(var(--user-font-size) * 2.2)));
+  max-width: 100%;
+  padding: 0.42em 1.05em;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+dialog.settings .seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  border-radius: 14px;
+}
+dialog.settings .seg button {
+  font-size: var(--user-font-sm);
+  height: auto;
+  min-height: calc(var(--set-h) - 8px);
+  max-width: 100%;
+  padding: 0.32em 0.9em;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+dialog.settings select,
+dialog.settings :is(input[type="text"], input[type="number"], input[type="password"], input[type="url"]) {
+  font-size: var(--user-font-sm);
+  height: auto;
+  min-height: var(--set-h);
+  max-width: min(320px, 100%);
+  padding-top: 0.38em;
+  padding-bottom: 0.38em;
+  line-height: 1.3;
+}
+dialog.settings select { text-overflow: ellipsis; }
+
+/* Sidebar, Header, Composer & Conversation scaling */
+.primary-nav button,
+#side .quiet {
+  font-size: var(--user-font-sm);
+  height: auto;
+  min-height: calc(var(--user-font-size) * 2.3);
+  line-height: 1.3;
+}
+#sessions .row a,
+#sessions .row .name {
+  font-size: var(--user-font-sm);
+  line-height: 1.35;
+}
+#sessions .row .meta,
+.side-head h2,
+#head #crumb {
+  font-size: var(--user-font-xs);
+}
+#head h1 { font-size: var(--user-font-size); line-height: 1.3; }
+#input,
+#log .say,
+#log .say p,
+#log .say li,
+#log .user,
+#log .you {
+  font-size: var(--user-font-size);
+  line-height: 1.55;
+}
+#log .say h1 { font-size: calc(var(--user-font-size) * 1.4); }
+#log .say h2 { font-size: calc(var(--user-font-size) * 1.22); }
+#log .say h3 { font-size: calc(var(--user-font-size) * 1.1); }
+.chip, .pill {
+  font-size: var(--user-font-xs);
+  max-width: 100%;
+  line-height: 1.3;
+}
+
+/* Font-family overrides */
+:root[data-font-custom="1"] body,
+:root[data-font-custom="1"] dialog,
+:root[data-font-custom="1"] .workbench,
+:root[data-font-custom="1"] #input,
+:root[data-font-custom="1"] #log .say,
+:root[data-font-custom="1"] #log .you,
+:root[data-font-custom="1"] #side {
+  font-family: var(--user-font-family);
+}
+:root[data-font="mono"] body, :root[data-font="mono"] dialog, :root[data-font="mono"] .workbench,
+:root[data-font="mono"] #input, :root[data-font="mono"] #log .say { font-family: ui-monospace, Consolas, monospace; }
+:root[data-font="serif"] body, :root[data-font="serif"] dialog, :root[data-font="serif"] .workbench,
+:root[data-font="serif"] #input, :root[data-font="serif"] #log .say { font-family: Georgia, "Times New Roman", "Songti SC", serif; }
+:root[data-density="compact"] #sessions .row,
+:root[data-density="compact"] #sessions a { padding-top: 2px; padding-bottom: 2px; min-height: calc(var(--user-font-size) * 1.85); }
+:root[data-density="compact"] .workbench { gap: 4px; }
+:root[data-density="compact"] .workbench .card,
+:root[data-density="compact"] dialog.settings :is(.card, .wb-field, .appearance-row) {
+  padding: 0.45em 0.85em;
+  gap: 6px 12px;
+  min-height: max(42px, calc(var(--user-font-size) * 2.8));
+}
+:root[data-density="compact"] .workbench .btn,
+:root[data-density="compact"] dialog.settings .btn {
+  padding: 0.28em 0.75em;
+  min-height: max(28px, calc(var(--user-font-size) * 1.95));
+  font-size: var(--user-font-xs);
+}
+:root[data-density="compact"] dialog.settings .tabs nav button { padding: 0.3em 0.7em; }
+:root[data-density="compact"] dialog.settings .pane { padding: 12px 18px; }
+:root[data-density="compact"] #log .say { line-height: 1.42; margin-top: 6px; margin-bottom: 6px; }
+:root[data-density="compact"] #log > .user,
+:root[data-density="compact"] #log > .assistant { margin-top: 10px; }
+:root[data-density="compact"] .act-card { padding: 6px 8px; }
+html[dir="rtl"] body { direction: rtl; }
+html[dir="rtl"] .workbench .card, html[dir="rtl"] dialog.settings .card { text-align: right; }
+.usage-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; margin-bottom: 12px; }
+.ctx-panel { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.ctx-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--fill-strong, #2a2d34); }
+.ctx-seg { display: block; height: 100%; }
+.ctx-sys { background: #60a5fa; }
+.ctx-msg { background: #34d399; }
+.ctx-tool { background: #f59e0b; }
+.ctx-reason { background: #a78bfa; }
+.ctx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.ctx-stat { padding: 8px 10px; border: 1px solid var(--hair, rgba(128,128,128,.2)); border-radius: 8px; display: flex; flex-direction: column; gap: 2px; }
+.ctx-stat span { font-size: 12px; color: var(--muted); }
+.ctx-stat b { font-size: 14px; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
   .workbench .wb-row > .btn { flex-grow: 1; }
   #drawer-tools select { max-width: 140px; }
@@ -186,3 +384,69 @@ dialog.settings .card.conn-sub .model-checklist-row input[type="checkbox"] { wid
 dialog.settings .card.conn-sub .model-checklist-row .model-checklist-name { overflow-wrap: anywhere; }
 dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { color: var(--muted);
   font-size: 11.5px; flex: none; }
+
+/* Live top-bar Context & Prefix Cache Ring Pill + Popover */
+.ctx-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px 0 8px;
+  border-radius: 999px; border: 1px solid var(--hair); background: var(--fill); color: var(--soft);
+  font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s; white-space: nowrap; }
+.ctx-pill[hidden] { display: none; }
+.ctx-pill:hover, .ctx-pill[aria-expanded="true"] { background: var(--raised); color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent); }
+.ctx-pill-ring { width: 16px; height: 16px; flex: none; transform: rotate(-90deg); }
+.ctx-pill-track { fill: none; stroke: color-mix(in srgb, var(--ink) 14%, transparent); stroke-width: 2.5; }
+.ctx-pill-arc { fill: none; stroke: var(--ok); stroke-width: 2.5; stroke-linecap: round;
+  transition: stroke-dashoffset .25s ease, stroke .2s ease; }
+.ctx-pill.rot-watch .ctx-pill-arc { stroke: #d97706; }
+.ctx-pill.rot-high .ctx-pill-arc { stroke: var(--red); }
+.ctx-pill.win-unset .ctx-pill-arc { stroke: var(--muted); stroke-dasharray: 4 3; }
+.ctx-has-tip { cursor: help; text-decoration: underline dotted color-mix(in srgb, var(--muted) 55%, transparent);
+  text-underline-offset: 3px; }
+.ctx-pill-tag { font-size: 10px; font-weight: 600; letter-spacing: .04em; padding: 1px 5px; border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--muted); }
+.ctx-pill-tag.hot { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.ctx-pill-tag.cold { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--muted); }
+
+.ctx-popover { position: fixed; top: 52px; right: 16px; width: min(400px, calc(100vw - 24px));
+  max-height: calc(100vh - 76px); overflow-y: auto; z-index: 60; padding: 14px 16px;
+  border-radius: 14px; border: 1px solid var(--hair); background: var(--raised); color: var(--ink);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .36); display: flex; flex-direction: column; gap: 11px;
+  font-size: calc(var(--user-font-size, 14px) * 0.9); line-height: 1.45; }
+.ctx-popover[hidden] { display: none; }
+.ctx-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ctx-pop-title { font-weight: 600; font-size: 1.05em; display: flex; align-items: center; gap: 7px; }
+.ctx-badge { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--hair); background: var(--fill); color: var(--soft); white-space: nowrap; }
+.ctx-badge.native { border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); }
+.ctx-badge.rot-clean { color: var(--ok); }
+.ctx-badge.rot-watch { color: #d97706; border-color: color-mix(in srgb, #d97706 45%, transparent); }
+.ctx-badge.rot-high { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.ctx-pop-meter { display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.ctx-pop-pct { font-size: 1.25em; font-weight: 600; }
+.ctx-pop-bar { height: 7px; border-radius: 999px; background: var(--fill); overflow: hidden; display: flex; gap: 1px; }
+.ctx-pop-seg { height: 100%; min-width: 0; }
+.ctx-seg-sys { background: #8b5cf6; }
+.ctx-seg-msg { background: #3b82f6; }
+.ctx-seg-tool { background: #f59e0b; }
+.ctx-seg-reason { background: #10b981; }
+.ctx-pop-grid { display: flex; flex-direction: column; gap: 5px; }
+.ctx-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  font-variant-numeric: tabular-nums; }
+.ctx-pop-key { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); }
+.ctx-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+.ctx-pop-val { color: var(--ink); font-weight: 500; }
+.ctx-pop-sep { height: 1px; background: var(--hair); margin: 2px 0; }
+.ctx-pop-section { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ctx-pop-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ctx-pop-ctrl select { min-width: 140px; max-width: 100%; padding: 4px 8px; border-radius: 8px;
+  border: 1px solid var(--hair); background: var(--bg); color: var(--ink); font: inherit; }
+.ctx-pop-ctrl select option { background-color: var(--bg); color: var(--ink); }
+.ctx-pop-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
+.ctx-pop-toggle input { width: auto; margin: 0; accent-color: var(--ok); }
+.ctx-pop-note { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.ctx-pop-focus { width: 100%; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--hair);
+  background: var(--bg); color: var(--ink); font: inherit; box-sizing: border-box; }
+.ctx-pop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ctx-pop-actions .btn { font-size: 12px; padding: 5px 9px; flex: 1 1 auto; justify-content: center; }

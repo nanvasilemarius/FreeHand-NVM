@@ -194,7 +194,7 @@ said_item = ui.said_item
 
 
 class Controller:
-    def __init__(self, session_dir: Path, cwd: Path) -> None:
+    def __init__(self, session_dir: Path, cwd: Path, *, auto_watch: bool = True) -> None:
         self.dir, self.cwd = session_dir, cwd
         self.agent = Agent(session_dir)
         self.agent.log_to_stderr = False
@@ -233,6 +233,8 @@ class Controller:
         self.elsewhere_since: float | None = None
         self.journal_size = self._journal_size()          # how much of the journal this process has accounted for
         self.closed = False
+        self._stop = threading.Event()
+        self.last_access = time.time()
         self.mcp_names: list[str] | None = None
         self.mcp_refresh: str | None = None
         self.suggestions = Suggestions(self.dir / ".state" / "suggestion.json", self.publish_suggestion)
@@ -242,7 +244,16 @@ class Controller:
             marker = {}
         self.suggestion_turn = (marker.get("turn_id") if isinstance(marker, dict)
                                 and marker.get("outcome") in ("replied", "done") else None)
-        threading.Thread(target=self.watch, name="freehand-watch", daemon=True).start()
+        if auto_watch:
+            threading.Thread(target=self.watch, name="freehand-watch", daemon=True).start()
+
+    def close(self) -> None:
+        """Stop background watching and release transient listener references."""
+        self.closed = True
+        self._stop.set()
+        self.suggestions.cancel()
+        with self.lock:
+            self.listeners.clear()
 
     # ---- what listeners get --------------------------------------------------------------------------------------- #
     def emit(self, event: dict[str, Any]) -> None:
@@ -369,18 +380,21 @@ class Controller:
         """Whether another Freehand process runs a turn of this session now: it holds the session's lock. Looked at
         with a shared lock let go at once, and only when there is reason to (see watch), since the other process
         could not take the lock in the moment this one holds it."""
-        if fcntl is None or self.busy:
+        if (fcntl is None and os.name != "nt") or self.busy:
             return False
+        from freehand import filelock
         try:
             fd = os.open(self.agent.state_dir / "session.lock", os.O_RDONLY)
         except OSError:
             return False
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except OSError:
+            filelock.lock_file(fd, exclusive=False, blocking=False)
+        except BlockingIOError:
             return True
+        except OSError:
+            return False
         else:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.unlock_file(fd)
             return False
         finally:
             os.close(fd)
@@ -389,37 +403,42 @@ class Controller:
         """What this process wrote to the journal is not another's work."""
         self.journal_size = self._journal_size()
 
+    def watch_tick(self) -> None:
+        """Run one external-journal check without sleeping (used by watch() and Hub's shared watcher)."""
+        if self.closed or self.busy:
+            return
+        size = self._journal_size()
+        if size == self.journal_size and not self.elsewhere:
+            return
+        was = self.elsewhere
+        now = self.locked_elsewhere()
+        if size == self.journal_size and now == was:
+            return
+        with self.lock:
+            if self.busy or self.closed:
+                return
+            try:
+                shown = history(self.dir)
+            except (OSError, ValueError):      # a line half written as it was read: looked at again next time
+                return
+            self.invalidate_suggestion(persist=False)
+            self.journal_size = size
+            self.elsewhere = now
+            if not now:
+                self.agent.sync()
+                self.fresh = self.fresh and not self.agent.items
+            asks = [e for e in shown if e["type"] == "user" and not e.get("queued")]
+            self.elsewhere_since = ((asks[-1].get("at") if asks else None) or time.time()) if now else None
+            self.emit({"type": "external", "state": self.state(), "history": shown, "done": was and not now})
+
     def watch(self) -> None:
         """Follow another process's turn: when the journal grows while nothing runs here, the page gets the session
         again as it now is ("external"), with whether that turn still runs; once it ends, this agent takes up its
         transcript, so the next message here goes on from it."""
         while not self.closed:
-            time.sleep(WATCH_EVERY_S)
-            if self.busy:
-                continue
-            size = self._journal_size()
-            if size == self.journal_size and not self.elsewhere:
-                continue
-            was = self.elsewhere
-            now = self.locked_elsewhere()
-            if size == self.journal_size and now == was:
-                continue
-            with self.lock:
-                if self.busy or self.closed:
-                    continue
-                try:
-                    shown = history(self.dir)
-                except (OSError, ValueError):      # a line half written as it was read: looked at again next time
-                    continue
-                self.invalidate_suggestion(persist=False)
-                self.journal_size = size
-                self.elsewhere = now
-                if not now:
-                    self.agent.sync()
-                    self.fresh = self.fresh and not self.agent.items
-                asks = [e for e in shown if e["type"] == "user" and not e.get("queued")]
-                self.elsewhere_since = ((asks[-1].get("at") if asks else None) or time.time()) if now else None
-                self.emit({"type": "external", "state": self.state(), "history": shown, "done": was and not now})
+            if self._stop.wait(WATCH_EVERY_S):
+                break
+            self.watch_tick()
 
     def observe(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "model_call":
@@ -1079,11 +1098,304 @@ class Controller:
         """The transcript the model edits, item by item, for looking at: nothing here changes it."""
         rows = [item_summary(item) for item in self.agent.items]
         total = sum(r["chars"] for r in rows) or 1
-        tokens = self.agent.meta.get("last_context_tokens") or 0
+        tokens = int(self.agent.meta.get("last_context_tokens") or 0)
         for r in rows:                               # the API counts tokens for the whole; an item gets its share
             r["tokens"] = round(tokens * r["chars"] / total) if tokens else round(r["chars"] / 4)
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        system_tokens = round(len(prompt_text) / 4) if prompt_text else 0
+        messages_tokens = sum(r["tokens"] for r in rows if r["kind"] in ("user", "assistant", "note"))
+        tool_calls_tokens = sum(r["tokens"] for r in rows if r["kind"] == "call")
+        tool_outputs_tokens = sum(r["tokens"] for r in rows if r["kind"] == "result")
+        reasoning_tokens = sum(r["tokens"] for r in rows if r["kind"] == "reasoning")
+        images_count = sum(int(r.get("images") or 0) for r in rows)
+        used_tokens = tokens or (system_tokens + messages_tokens + tool_calls_tokens + tool_outputs_tokens
+                                 + reasoning_tokens)
+        window = self.agent.cfg.get("context_window") or 0
+        comp = self.agent.cfg.get("compaction") or {}
+        reserve_tokens = int(comp.get("reserve_tokens") or 16384)
+        free_tokens = max(0, int(window) - used_tokens) if window else 0
+        used_percent = round(min(100.0, (used_tokens * 100.0) / float(window)), 1) if window else 0.0
+        from freehand.runtime import agent as _agent_mod, cache_stack as _cache_stack, native_core as _native_core
+        raw_cap = int(self.agent.cfg.get("effective_context_pct") or 100)
+        effective_cap_pct = raw_cap if raw_cap in (25, 40, 50, 100) else 100
+        native_budget = _native_core.compute_context_budget_native(
+            system_tokens=system_tokens,
+            messages_tokens=messages_tokens,
+            tool_calls_tokens=tool_calls_tokens,
+            tool_outputs_tokens=tool_outputs_tokens,
+            reasoning_tokens=reasoning_tokens,
+            window_tokens=int(window) if window else 0,
+            reserve_tokens=reserve_tokens,
+            effective_cap_percent=effective_cap_pct,
+        )
+        if native_budget is not None:
+            effective_window_tokens = int(native_budget["effective_window_tokens"])
+            effective_used_percent = float(native_budget["effective_used_percent"])
+            noise_ratio_pct = float(native_budget["noise_ratio_pct"])
+            rot_risk_level = str(native_budget["rot_risk_level"])
+        else:
+            effective_window_tokens = (int(window) * effective_cap_pct) // 100 if window else 0
+            effective_used_percent = (
+                round(min(100.0, (used_tokens * 100.0) / float(effective_window_tokens)), 1)
+                if effective_window_tokens else 0.0
+            )
+            noise_tokens = tool_outputs_tokens + reasoning_tokens
+            noise_ratio_pct = round(min(100.0, (noise_tokens * 100.0) / float(used_tokens)), 1) if used_tokens else 0.0
+            if effective_used_percent >= 80.0 or (used_tokens >= 120_000 and noise_ratio_pct >= 50.0):
+                rot_risk_level = "high"
+            elif effective_used_percent >= 55.0 or noise_ratio_pct >= 60.0:
+                rot_risk_level = "watch"
+            else:
+                rot_risk_level = "clean"
+        stack = _cache_stack.FlatCacheStack.build(
+            prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
+        )
+        prev_hashes = list(self.agent.meta.get("last_prefix_hashes") or [])
+        matched_frames, _ = stack.longest_prefix_match(prev_hashes)
+        ttl_s = _cache_stack.ttl_seconds_for(self.agent.cfg.get("cache_ttl"))
+        model_name = str(self.agent.cfg.get("model") or "")
+        pr = (self.agent.cfg.get("pricing_per_token")
+              or _agent_mod.PRICING.get(_agent_mod.base_model(model_name))
+              or _agent_mod.cached_pricing(model_name) or {})
+        inp_rate = float(pr.get("input", 5e-6))
+        cached_rate = float(pr.get("cached_input", inp_rate * 0.1))
+        write_rate = float(pr.get("cache_write", inp_rate * 1.25))
+        maskable_tokens = sum(r["tokens"] for r in rows[:-6] if r["kind"] == "result" and r["chars"] > 400)
+        econ = _cache_stack.compute_cache_economics(
+            input_tokens=int(self.agent.meta.get("input_tokens") or 0),
+            cached_tokens=int(self.agent.meta.get("cached_tokens") or 0),
+            cache_write_tokens=int(self.agent.meta.get("cache_write_tokens") or 0),
+            remaining_after_prune_tokens=max(0, used_tokens - maskable_tokens),
+            pruned_tokens=maskable_tokens,
+            input_rate_per_tok=inp_rate,
+            cached_rate_per_tok=cached_rate,
+            write_rate_per_tok=write_rate,
+            last_cache_ts=self.agent.meta.get("last_cache_ts"),
+            ttl_s=ttl_s,
+            matched_prefix_frames=matched_frames,
+        )
+        offline_bin = self.dir / ".state" / "cache_stack.bin"
+        offline_stack_bytes = offline_bin.stat().st_size if offline_bin.is_file() else 0
+        breakdown = {
+            "system_tokens": system_tokens,
+            "messages_tokens": messages_tokens,
+            "tool_calls_tokens": tool_calls_tokens,
+            "tool_outputs_tokens": tool_outputs_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "images_count": images_count,
+            "used_tokens": used_tokens,
+            "window_tokens": int(window) if window else 0,
+            "reserve_tokens": reserve_tokens,
+            "free_tokens": free_tokens,
+            "used_percent": used_percent,
+            "effective_cap_pct": effective_cap_pct,
+            "effective_window_tokens": effective_window_tokens,
+            "effective_used_percent": effective_used_percent,
+            "noise_ratio_pct": noise_ratio_pct,
+            "rot_risk_level": rot_risk_level,
+            "preserve_thinking": bool(self.agent.cfg.get("keep_reasoning_items", True)),
+            "cache_ttl": str(self.agent.cfg.get("cache_ttl") or "5m"),
+            "core_engine": _native_core.engine_name(),
+            "offline_stack_bytes": offline_stack_bytes,
+            "item_count": len(rows),
+            "stack_depth": len(stack.frames),
+            "prefix_hash": stack.top_hash[:16],
+            "cached_tokens": int(self.agent.meta.get("cached_tokens") or 0),
+            "cache_write_tokens": int(self.agent.meta.get("cache_write_tokens") or 0),
+            "maskable_tokens": maskable_tokens,
+            **econ,
+        }
         return {"items": rows, "tokens": tokens, "window": self.agent.cfg.get("context_window"),
-                "path": str(self.dir / "transcript.json")}
+                "breakdown": breakdown, "path": str(self.dir / "transcript.json")}
+
+    def mask_observations(self, keep_recent: int = 6, min_chars: int = 400) -> dict[str, Any]:
+        """Human-triggered Observation Masking (arXiv:2508.21433): replace old raw tool outputs with 1-line stubs."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before masking observations.")
+        keep_recent = max(1, min(int(keep_recent), 50))
+        min_chars = max(120, min(int(min_chars), 50_000))
+        items = self.agent.items
+        cutoff = max(0, len(items) - keep_recent)
+        masked_items = 0
+        saved_chars = 0
+        for idx in range(cutoff):
+            item = items[idx]
+            if not isinstance(item, dict):
+                continue
+            typ = item.get("type")
+            role = item.get("role")
+            if typ == "function_call_output" and isinstance(item.get("output"), str):
+                out = item["output"]
+                if len(out) > min_chars and "[observation masked by user" not in out:
+                    stub = f"[observation masked by user — {len(out):,} chars archived in log/outputs/]"
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["output"] = stub
+                    masked_items += 1
+            elif role == "tool" and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > min_chars and "[observation masked by user" not in out:
+                    stub = f"[observation masked by user — {len(out):,} chars archived in log/outputs/]"
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    masked_items += 1
+            elif isinstance(item.get("content"), list):
+                changed = False
+                for block in item["content"]:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        text = block.get("content")
+                        if isinstance(text, str) and len(text) > min_chars and "[observation masked by user" not in text:
+                            stub = f"[observation masked by user — {len(text):,} chars archived in log/outputs/]"
+                            saved_chars += max(0, len(text) - len(stub))
+                            block["content"] = stub
+                            changed = True
+                if changed:
+                    masked_items += 1
+        if masked_items:
+            self.agent.save_transcript()
+        return {"masked_items": masked_items, "saved_chars": saved_chars, "context": self.context()}
+
+    def prune_tool_outputs(self, max_chars: int = 4000, keep_recent: int = 4) -> dict[str, Any]:
+        """Human-triggered pruning of oversized historical tool outputs, preserving recent turns intact."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before pruning context.")
+        max_chars = max(256, min(int(max_chars), 100_000))
+        keep_recent = max(1, min(int(keep_recent), 50))
+        items = self.agent.items
+        cutoff = max(0, len(items) - keep_recent)
+        pruned_items = 0
+        saved_chars = 0
+        for idx in range(cutoff):
+            item = items[idx]
+            if not isinstance(item, dict):
+                continue
+            typ = item.get("type")
+            role = item.get("role")
+            if typ == "function_call_output" and isinstance(item.get("output"), str):
+                out = item["output"]
+                if len(out) > max_chars:
+                    saved_chars += len(out) - max_chars
+                    item["output"] = out[:max_chars] + f"\n[...pruned {len(out) - max_chars} chars by user...]"
+                    pruned_items += 1
+            elif role == "tool" and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > max_chars:
+                    saved_chars += len(out) - max_chars
+                    item["content"] = out[:max_chars] + f"\n[...pruned {len(out) - max_chars} chars by user...]"
+                    pruned_items += 1
+            elif isinstance(item.get("content"), list):
+                changed = False
+                for block in item["content"]:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        text = block.get("content")
+                        if isinstance(text, str) and len(text) > max_chars:
+                            saved_chars += len(text) - max_chars
+                            block["content"] = (text[:max_chars]
+                                                + f"\n[...pruned {len(text) - max_chars} chars by user...]")
+                            changed = True
+                if changed:
+                    pruned_items += 1
+        if pruned_items:
+            self.agent.save_transcript()
+        return {"pruned_items": pruned_items, "saved_chars": saved_chars, "context": self.context()}
+
+    def smart_cold_reload(self, focus_query: str = "", keep_recent: int = 6) -> dict[str, Any]:
+        """Human-triggered Smart Stack Select on COLD cache: index full stack to SSD and offload unselected bulk."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before running Smart Cold Reload.")
+        from freehand.runtime import cache_stack as _cache_stack
+        keep_recent = max(1, min(int(keep_recent), 50))
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        tools_list = list(getattr(self.agent, "tools", []) or [])
+        stack = _cache_stack.FlatCacheStack.build(prompt_text, tools_list, self.agent.items)
+        entries = _cache_stack.build_offline_stack_entries(stack, prompt_text, self.agent.items)
+        stack_bin_path = self.dir / ".state" / "cache_stack.bin"
+        _cache_stack.save_offline_stack(stack_bin_path, entries)
+        window = int(self.agent.cfg.get("context_window") or 0)
+        cap_pct = int(self.agent.cfg.get("effective_context_pct") or 100)
+        if cap_pct not in (25, 40, 50, 100):
+            cap_pct = 100
+        token_budget = (window * cap_pct) // 100 if window > 0 else max(1024, stack.total_tokens // 2)
+        keep_mask, select_report = _cache_stack.smart_select_stack(
+            entries,
+            query_text=str(focus_query or ""),
+            token_budget=token_budget,
+            keep_recent_frames=keep_recent,
+            is_cache_hot=False,
+        )
+        offloaded_items = 0
+        saved_chars = 0
+        min_offload_chars = 250
+        for frame_index in range(1, min(len(keep_mask), len(self.agent.items) + 1)):
+            if keep_mask[frame_index]:
+                continue
+            item = self.agent.items[frame_index - 1]
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            item_role = item.get("role")
+            if item_type == "function_call_output" and isinstance(item.get("output"), str):
+                out = item["output"]
+                if len(out) > min_offload_chars and "[archived on SSD:" not in out:
+                    stub = f"[archived on SSD: frame #{frame_index}, {len(out):,} chars in log/outputs/]"
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["output"] = stub
+                    offloaded_items += 1
+            elif item_role == "tool" and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > min_offload_chars and "[archived on SSD:" not in out:
+                    stub = f"[archived on SSD: frame #{frame_index}, {len(out):,} chars in log/outputs/]"
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    offloaded_items += 1
+            elif isinstance(item.get("content"), list):
+                changed = False
+                for block in item["content"]:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        text = block.get("content")
+                        if isinstance(text, str) and len(text) > min_offload_chars and "[archived on SSD:" not in text:
+                            stub = f"[archived on SSD: frame #{frame_index}, {len(text):,} chars in log/outputs/]"
+                            saved_chars += max(0, len(text) - len(stub))
+                            block["content"] = stub
+                            changed = True
+                if changed:
+                    offloaded_items += 1
+        if offloaded_items:
+            self.agent.save_transcript()
+        return {
+            "offloaded_items": offloaded_items,
+            "saved_chars": saved_chars,
+            "select_report": select_report,
+            "context": self.context(),
+        }
+
+    def handoff_brief(self, focus: str = "") -> str:
+        """Build a clean local Markdown handoff brief (Claude Code / Codex style) without calling any model."""
+        ctx = self.context()
+        bd = ctx["breakdown"]
+        title = session.info(self.dir).get("title") or self.dir.name
+        model = self.agent.cfg.get("model") or ""
+        lines = [
+            f"# Session Handoff: {title}",
+            "",
+            f"- **Model**: `{model}`",
+            f"- **Working Directory**: `{self.cwd}`",
+            f"- **Context Usage**: {bd['used_tokens']:,} / {bd['window_tokens']:,} tokens ({bd['used_percent']}%)",
+            f"- **Breakdown**: System {bd['system_tokens']:,} | Messages {bd['messages_tokens']:,} | "
+            f"Tool Calls {bd['tool_calls_tokens']:,} | Tool Outputs {bd['tool_outputs_tokens']:,} | "
+            f"Reasoning {bd['reasoning_tokens']:,}",
+        ]
+        clean_focus = str(focus or "").strip()[:1000]
+        if clean_focus:
+            lines.extend(["", "## Focus Instructions", clean_focus])
+        user_notes = [r["preview"] for r in ctx["items"] if r["kind"] == "user" and r["preview"]][-5:]
+        if user_notes:
+            lines.extend(["", "## Recent User Requests"])
+            lines.extend(f"- {note}" for note in user_notes)
+        recent_calls = [r["preview"] for r in ctx["items"] if r["kind"] == "call" and r["preview"]][-6:]
+        if recent_calls:
+            lines.extend(["", "## Recent Tool Commands"])
+            lines.extend(f"- `{cmd}`" for cmd in recent_calls)
+        return "\n".join(lines) + "\n"
 
     def configure(self, key: str, value: Any) -> None:
         """The model or the reasoning effort of this session (and, like /model, of new ones). Chosen while the model
@@ -1094,9 +1406,15 @@ class Controller:
             if value not in offered:
                 raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
                                    else f"The reasoning effort of {model} cannot be set.")
-        if key in ("progress_updates", "next_question"):
+        if key in ("progress_updates", "next_question", "keep_reasoning_items"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
+        elif key == "cache_ttl":
+            if value not in ("5m", "1h"):
+                raise ControlError("cache_ttl must be '5m' or '1h'.")
+        elif key == "effective_context_pct":
+            if type(value) is not int or value not in (25, 40, 50, 100):
+                raise ControlError("effective_context_pct must be 25, 40, 50, or 100.")
         elif key == "compaction":
             from freehand.runtime.compaction import validate
             try:

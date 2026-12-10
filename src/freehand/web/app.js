@@ -760,11 +760,11 @@ function scheduleRender() {
    PACE.catchup seconds), within a floor and a ceiling, so a long burst neither crawls nor lands all at once. A block
    that has ended keeps flowing to its end before it is finished off. Read back, or with reduced motion, it is simply
    there. */
-const PACE = { min: 45, max: 900, catchup: 1.2 };     // characters a second; seconds
+const PACE = { min: 45, max: 900, catchup: 1.2, drawIntervalMs: 40 }; // characters/sec; catchup s; max ~25Hz render
 let pacer = 0, pacedAt = 0;
 
 function paced(node, draw, end) {
-  const p = { node, draw, end, raw: "", shown: 0, drawn: 0, budget: 0, closed: false };
+  const p = { node, draw, end, raw: "", shown: 0, drawn: 0, drawnAt: 0, budget: 0, closed: false };
   view.paced.add(p);
   return p;
 }
@@ -818,7 +818,16 @@ function paceFrame(now) {
       p.end();
       continue;
     }
-    if (p.shown !== p.drawn) { p.drawn = p.shown; p.draw(p.raw.slice(0, p.shown)); }
+    if (p.shown !== p.drawn) {
+      const due = !p.drawnAt || (now - p.drawnAt) >= PACE.drawIntervalMs || view.replaying || calm();
+      if (due) {
+        p.drawn = p.shown;
+        p.drawnAt = now;
+        p.draw(p.raw.slice(0, p.shown));
+      } else {
+        more = true;
+      }
+    }
     more ||= p.shown < p.raw.length;
   }
   if (stick) toBottom(); else syncLatest();
@@ -1126,6 +1135,7 @@ function setWorking(on) {
 }
 
 function tick() {
+  if (document.hidden || (!view.turnStart && !view.tool)) return;
   const titles = log.querySelectorAll(".turn.live > summary > .shimmer");
   const title = titles[titles.length - 1];
   if (title && title.dataset.label !== liveLabel()) {
@@ -2012,7 +2022,109 @@ function drawHistory(history, busy = false) {
   view.arriving = setTimeout(() => log.classList.remove("arriving"), 260);
 }
 
-// Toolbars and images have state of their own: keep focus, loaded pixels and pending requests as tokens arrive.
+// Background Web Worker for heavy syntax highlighting & large diffs so the UI thread stays responsive.
+let formatWorker = null;
+let formatWorkerFailed = false;
+let formatRequestSeq = 0;
+const formatPending = new Map();
+const WORKER_MIN_CHARS = 8192;
+
+function getFormatWorker() {
+  if (formatWorkerFailed || typeof Worker === "undefined") return null;
+  if (!formatWorker) {
+    try {
+      formatWorker = new Worker("worker.js");
+      formatWorker.onmessage = (event) => {
+        const msg = event.data || {};
+        const waiter = formatPending.get(msg.id);
+        if (!waiter) return;
+        formatPending.delete(msg.id);
+        if (msg.ok) waiter.resolve(msg.html);
+        else waiter.reject(new Error(msg.error || "Worker format error"));
+      };
+      formatWorker.onerror = () => {
+        formatWorkerFailed = true;
+        if (formatWorker) { formatWorker.terminate(); formatWorker = null; }
+        for (const waiter of formatPending.values()) waiter.reject(new Error("Worker failed"));
+        formatPending.clear();
+      };
+    } catch {
+      formatWorkerFailed = true;
+      return null;
+    }
+  }
+  return formatWorker;
+}
+
+function formatDiffAsync(patch, split = false) {
+  const text = String(patch || "");
+  if (text.length < WORKER_MIN_CHARS) return Promise.resolve(diffHtml(text, split));
+  const worker = getFormatWorker();
+  if (!worker) return Promise.resolve(diffHtml(text, split));
+  const id = ++formatRequestSeq;
+  return new Promise((resolve) => {
+    formatPending.set(id, { resolve, reject: () => resolve(diffHtml(text, split)) });
+    worker.postMessage({ id, kind: "diffHtml", patch: text, split: Boolean(split) });
+  });
+}
+
+function formatCodeAsync(code, lang = "") {
+  const text = String(code || "");
+  if (text.length < WORKER_MIN_CHARS * 2) return Promise.resolve(codeBlock(text, lang));
+  const worker = getFormatWorker();
+  if (!worker) return Promise.resolve(codeBlock(text, lang));
+  const id = ++formatRequestSeq;
+  return new Promise((resolve) => {
+    formatPending.set(id, { resolve, reject: () => resolve(codeBlock(text, lang)) });
+    worker.postMessage({ id, kind: "codeBlock", code: text, lang });
+  });
+}
+window.freehandFormatDiffAsync = formatDiffAsync;
+
+function adoptMarkdownFragment(source) {
+  const template = document.createElement("template");
+  template.innerHTML = markdown(source);
+  // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
+  return document.adoptNode(template.content);
+}
+
+// Preserve code-block scroll positions and live image nodes when updating a DOM slice.
+function preserveSliceState(existingNodes, fragment) {
+  const oldCodes = [];
+  const images = new Map();
+  const imageKey = (img) => JSON.stringify([img.dataset.path, img.alt ?? img.dataset.alt]);
+  for (const existing of existingNodes) {
+    if (existing.nodeType !== 1) continue;
+    if (existing.matches?.(".code")) oldCodes.push(existing);
+    for (const c of existing.querySelectorAll(".code")) oldCodes.push(c);
+    if (existing.matches?.("img.md-img, code.md-img-error")) {
+      const key = imageKey(existing), list = images.get(key) || [];
+      list.push(existing); images.set(key, list);
+    }
+    for (const img of existing.querySelectorAll("img.md-img, code.md-img-error")) {
+      const key = imageKey(img), list = images.get(key) || [];
+      list.push(img); images.set(key, list);
+    }
+  }
+  const scrolls = oldCodes.map((block) => block.querySelector("pre")?.scrollLeft || 0);
+  fragment.querySelectorAll(".code").forEach((block, i) => {
+    const previous = oldCodes[i];
+    if (!previous) return;
+    const code = previous.querySelector("code"), next = block.querySelector("code");
+    if (code && next && code.innerHTML !== next.innerHTML) code.innerHTML = next.innerHTML;
+    const oldBar = previous.querySelector(".code-bar > span"), newBar = block.querySelector(".code-bar > span");
+    if (oldBar && newBar) oldBar.textContent = newBar.textContent;
+    block.replaceWith(previous);
+  });
+  fragment.querySelectorAll("img.md-img").forEach((img) => {
+    const previous = images.get(imageKey(img))?.shift();
+    if (previous) img.replaceWith(previous);
+  });
+  return { oldCodes, scrolls };
+}
+
+// Incremental block-level Markdown renderer: completed top-level blocks stay frozen in the DOM (O(1) per frame),
+// while only the trailing active block is re-parsed and patched.
 function renderMarkdown(node, text) {
   const selected = getSelection();
   if (!selected.isCollapsed && node.contains(selected.anchorNode)) {
@@ -2021,40 +2133,71 @@ function renderMarkdown(node, text) {
     return;
   }
   clearTimeout(node._renderTimer);
-  const template = document.createElement("template");
-  template.innerHTML = markdown(text);
-  // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
-  const content = document.adoptNode(template.content);
-  const focus = node.contains(document.activeElement) ? document.activeElement : null;
-  const old = [...node.querySelectorAll(".code")];
-  const scrolls = old.map((block) => block.querySelector("pre").scrollLeft);
-  content.querySelectorAll(".code").forEach((block, i) => {
-    const previous = old[i];
-    if (!previous) return;
-    const code = previous.querySelector("code"), next = block.querySelector("code");
-    if (code.innerHTML !== next.innerHTML) code.innerHTML = next.innerHTML;
-    previous.querySelector(".code-bar > span").textContent = block.querySelector(".code-bar > span").textContent;
-    block.replaceWith(previous);
-  });
-  const images = new Map();
-  const imageKey = (img) => JSON.stringify([img.dataset.path, img.alt ?? img.dataset.alt]);
-  for (const img of node.querySelectorAll("img.md-img, code.md-img-error")) {
-    const key = imageKey(img), matches = images.get(key) || [];
-    matches.push(img);
-    images.set(key, matches);
+
+  if (typeof splitMarkdownBlocks === "function") {
+    const { completed, tail } = splitMarkdownBlocks(text);
+    const frozen = node._mdFrozen || [];
+    let prefix = 0;
+    while (prefix < frozen.length && prefix < completed.length && frozen[prefix].raw === completed[prefix]) {
+      prefix++;
+    }
+    const intact = prefix === frozen.length && frozen.every((entry) => entry.nodes.every((n) => n.parentNode === node));
+    if (intact) {
+      const focus = node.contains(document.activeElement) ? document.activeElement : null;
+      const tailNodes = (node._mdTailNodes || []).filter((n) => n.parentNode === node);
+      const anchor = node.querySelector(":scope > .note.changed") || node.querySelector(":scope > .foot") || null;
+      const insertBeforeNode = tailNodes[0] || anchor;
+      const addedNodes = [];
+
+      for (let i = prefix; i < completed.length; i++) {
+        const frag = adoptMarkdownFragment(completed[i]);
+        const slice = [...frag.childNodes];
+        if (i === prefix && tailNodes.length) {
+          const { oldCodes, scrolls } = preserveSliceState(tailNodes, frag);
+          for (const old of tailNodes) old.remove();
+          tailNodes.length = 0;
+          node.insertBefore(frag, anchor);
+          oldCodes.forEach((b, idx) => { const pre = b.querySelector("pre"); if (pre) pre.scrollLeft = scrolls[idx]; });
+        } else {
+          node.insertBefore(frag, insertBeforeNode);
+        }
+        frozen.push({ raw: completed[i], nodes: slice });
+        addedNodes.push(...slice);
+      }
+
+      const nextTailNodes = [];
+      if (tail) {
+        const tailFrag = adoptMarkdownFragment(tail);
+        const { oldCodes, scrolls } = preserveSliceState(tailNodes, tailFrag);
+        for (const old of tailNodes) old.remove();
+        nextTailNodes.push(...tailFrag.childNodes);
+        node.insertBefore(tailFrag, anchor);
+        oldCodes.forEach((b, idx) => { const pre = b.querySelector("pre"); if (pre) pre.scrollLeft = scrolls[idx]; });
+      } else {
+        for (const old of tailNodes) old.remove();
+      }
+
+      node._mdFrozen = frozen;
+      node._mdTailNodes = nextTailNodes;
+      if (focus?.isConnected) focus.focus({ preventScroll: true });
+      if (addedNodes.length || nextTailNodes.length) bindReplyImages(node);
+      return;
+    }
   }
-  content.querySelectorAll("img.md-img").forEach((img) => {
-    // Each occurrence owns a node, including failed loads so each token cannot start another failing request.
-    const previous = images.get(imageKey(img))?.shift();
-    if (previous) img.replaceWith(previous);
-  });
+
+  // Fallback full render (e.g. non-monotonic text edit): rebuild cleanly and seed incremental cache.
+  const content = adoptMarkdownFragment(text);
+  const focus = node.contains(document.activeElement) ? document.activeElement : null;
+  const { oldCodes, scrolls } = preserveSliceState([...node.children], content);
   const foot = node.querySelector(":scope > .foot"), copyButton = node.querySelector(":scope > .copy-all");
   const changed = node.querySelector(":scope > .note.changed");   // folded in by foldTurn while it still flowed
   node.replaceChildren(content);
-  old.forEach((block, i) => { block.querySelector("pre").scrollLeft = scrolls[i]; });
+  oldCodes.forEach((block, i) => { const pre = block.querySelector("pre"); if (pre) pre.scrollLeft = scrolls[i]; });
   if (copyButton) node.prepend(copyButton);
   if (changed) node.append(changed);
   if (foot) node.append(foot);
+  node._mdFrozen = [];
+  node._mdTailNodes = [];
   if (focus?.isConnected) focus.focus({ preventScroll: true });
   bindReplyImages(node);
 }
@@ -2298,7 +2441,18 @@ function drawFilePreview() {
       if (md && !tab.source) {
         body.innerHTML = markdown(tab.data.text);
         bindReplyImages(body);
-      } else body.innerHTML = codeBlock(tab.data.text, tab.data.name.split(".").pop());
+      } else {
+        const previewText = tab.data.text;
+        const previewExt = tab.data.name.split(".").pop();
+        if (previewText.length >= WORKER_MIN_CHARS * 2) {
+          body.textContent = "Formatting preview…";
+          formatCodeAsync(previewText, previewExt).then((html) => {
+            if (body.isConnected) body.innerHTML = html;
+          });
+        } else {
+          body.innerHTML = codeBlock(previewText, previewExt);
+        }
+      }
       panel.append(el("p", "lede", `Read only · ${fileSize(tab.data.size)}`), body);
     }
   }
@@ -3597,6 +3751,10 @@ async function openSession(id, carry = false) {
       }
       const ev = JSON.parse(message.data);
       if (typeof notice === "function" && view.reconnecting) { view.reconnecting = false; notice(""); }
+      if (ev.type === "resync") {
+        guard(openSession)(id);                       // bounded SSE queue overflowed: reload session state cleanly
+        return;
+      }
       if (ev.type === "hello" && greeted) {
         if (ev.resumed) {                             // server replayed missed events via Last-Event-ID
           show(ev);
@@ -5760,7 +5918,8 @@ async function openSettings(tab = null, adding = null) {
         mark.alt = "";
         const words = el("div");
         words.append(el("b", "", `Freehand ${data.version}`),
-                     el("span", "", "One loop, one bash tool, and a transcript the model edits itself."));
+                     el("span", "", "One loop, one bash tool, and a transcript the model edits itself."),
+                     el("span", "about-attribution", "Modified version by Nan Vasile-Marius"));
         hero.append(mark, words);
         pane.append(hero, el("h3", "", "Where things are"));
         for (const [label, path] of [["Settings", data.paths.config], ["Conversations", data.paths.sessions]]) {

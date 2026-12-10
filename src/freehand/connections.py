@@ -9,10 +9,25 @@ import re
 from typing import Any
 import uuid
 import urllib.error
+from urllib.parse import urlparse
 
 from freehand import session
 from freehand.runtime import auth, providers
 from freehand.workbench import WorkbenchError, endpoint, require, validate_advanced
+
+
+MAX_API_KEY_CHARS = 4096
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def validate_api_key(key: Any) -> str:
+    """Validate an API key before storage: bounded length, single token, zero control/CRLF characters."""
+    require(isinstance(key, str), "Invalid API key.")
+    cleaned = key.strip()
+    require(0 < len(cleaned) <= MAX_API_KEY_CHARS, f"API key must be 1–{MAX_API_KEY_CHARS} characters.")
+    require(not any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in cleaned),
+            "API key must not contain spaces, newlines, or control characters.")
+    return cleaned
 
 
 def config_of(settings: dict) -> dict:
@@ -145,10 +160,16 @@ def overview() -> dict:
         {"id": "copilot", "name": "GitHub Copilot", "config": {"provider": providers.COPILOT, "auth": "auto"}},
         {"id": "chatgpt", "name": "ChatGPT sign-in", "config": {"provider": providers.RESPONSES,
          "auth": "chatgpt"}},
+        {"id": "unsloth", "name": "Unsloth Studio (local)", "config": {"provider": providers.CHAT,
+         "api_base": "http://127.0.0.1:8888/v1", "api_key_env": "UNSLOTH_API_KEY", "auth": "api_key"}},
         {"id": "ollama", "name": "Ollama (local)", "config": {"provider": providers.CHAT,
          "api_base": "http://localhost:11434/v1", "auth": "none"}},
         {"id": "lmstudio", "name": "LM Studio (local)", "config": {"provider": providers.CHAT,
          "api_base": "http://localhost:1234/v1", "auth": "none"}},
+        {"id": "vllm", "name": "vLLM (local)", "config": {"provider": providers.CHAT,
+         "api_base": "http://127.0.0.1:8000/v1", "auth": "none"}},
+        {"id": "llamacpp", "name": "llama.cpp server (local)", "config": {"provider": providers.CHAT,
+         "api_base": "http://127.0.0.1:8080/v1", "auth": "none"}},
     ]
     return {"active": data["active_connection"], "items": items, "presets": presets}
 
@@ -180,6 +201,11 @@ def validate(config: Any) -> dict:
     if config.get("api_base"):
         require("{" not in str(config["api_base"]), "Fill in the region, resource or project in the service's address.")
         config["api_base"] = endpoint(config["api_base"])
+        parsed_base = urlparse(config["api_base"])
+        if parsed_base.scheme == "http" and config.get("auth") != "none":
+            host = (parsed_base.hostname or "").lower()
+            require(host in LOOPBACK_HOSTS,
+                    "Refusing to send API credentials over plaintext HTTP to a remote host; use https://.")
     return config
 
 
@@ -234,20 +260,25 @@ def mutate(request: dict) -> dict:
     require(cid is None or isinstance(cid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", cid),
             "Invalid connection ID.")
     config = validate(request.get("config")) if operation == "save" else None
+    cleaned_key: str | None = None
     if operation == "save":
         name = request.get("name")
         require(isinstance(name, str) and 0 < len(name.strip()) <= 80, "Name the connection (1–80 characters).")
         key = request.get("key")
-        require(key is None or isinstance(key, str) and 0 < len(key.strip()) <= 20000, "Invalid API key.")
-        require(not (key or request.get("remove_key")) or config["provider"] != providers.COPILOT,
+        if key is not None:
+            cleaned_key = validate_api_key(key)
+        require(not (cleaned_key or request.get("remove_key")) or config["provider"] != providers.COPILOT,
                 "Use GitHub Copilot sign-in instead of saving an API key.")
-        require(not (key and request.get("remove_key")), "Choose either replacing or removing the key.")
+        require(not (cleaned_key and request.get("remove_key")), "Choose either replacing or removing the key.")
     models = clean_models(request.get("models")) if operation == "models" else None
     if operation == "models":
         require(cid is not None, "Choose a connection.")
     check_required = False
+    pending_key_env: str | None = None
+    pending_key_update = False
     with session._settings_lock():
-        data = materialize(session.read_settings())
+        previous_settings = session.read_settings()
+        data = materialize(previous_settings)
         profiles = data["connections"]
         if cid:
             require(cid in profiles, "Connection not found.", 404)
@@ -264,11 +295,11 @@ def mutate(request: dict) -> dict:
                 config["api_key_env"] = f"FREEHAND_CONNECTION_{cid.upper()}_API_KEY"
             previous = profiles.get(cid)
             check_required = (previous is None or identity(previous["config"]) != identity(config)
-                              or bool(key) or request.get("remove_key", False))
-            if key or request.get("remove_key"):
+                              or bool(cleaned_key) or request.get("remove_key", False))
+            if cleaned_key or request.get("remove_key"):
                 env = (config.get("gateway") or {}).get("api_key_env") or config.get("api_key_env")
-                env = env or providers.get(config["provider"]).api_key_env
-                auth.Store().set_api_key(env, key.strip() if key else None)
+                pending_key_env = env or providers.get(config["provider"]).api_key_env
+                pending_key_update = True
             if cid == data["active_connection"]:
                 for setting in session.CONNECTION_SETTINGS:
                     data.pop(setting, None)
@@ -305,12 +336,21 @@ def mutate(request: dict) -> dict:
                     "Choose another default connection before deleting this one.", 409)
             require(request.get("confirm") is True, "Confirm connection removal.")
             del profiles[cid]
-        # Removing a connection never removes a shared key or changes existing sessions.
+        # Commit settings BEFORE credentials so a settings failure never leaves orphaned keys.
         try:
             session.write_settings(data)
         except OSError:
-            require(False, "Could not save the connection. A submitted credential change may already be saved; "
-                    "check disk permissions and try again.", 500)
+            require(False, "Could not save the connection; no credential change was written. "
+                    "Check disk permissions and try again.", 500)
+        if pending_key_update and pending_key_env:
+            try:
+                auth.Store().set_api_key(pending_key_env, cleaned_key)
+            except OSError:
+                try:
+                    session.write_settings(previous_settings)
+                except OSError:
+                    pass
+                require(False, "Could not save the API key; connection settings were rolled back.", 500)
     return {"id": cid, "ok": True, "check_required": check_required}
 
 

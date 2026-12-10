@@ -6,7 +6,6 @@ A separate process group per server lets cancellation stop HTTP requests as well
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import queue
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from freehand import mcp, session
+from freehand import filelock, mcp, session
 
 MAX_BYTES = 16 * 1024 * 1024
 MARKER = ".state/acp-mcp.json"
@@ -166,11 +165,19 @@ class Slot:
             proc, self.proc = self.proc, None
             if proc:
                 # Killing the whole group also closes any browser/MCP descendants started by the server.
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=5)
+                else:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-                proc.stdin.close()
-                proc.stdout.close()
+                if proc.stdin:
+                    proc.stdin.close()
+                if proc.stdout:
+                    proc.stdout.close()
 
     def request(self, msg: dict[str, Any], allowed: Callable[[], bool]) -> Any:
         # Do not execute queued tool calls after their CLI process has timed out or its turn was cancelled.
@@ -186,9 +193,13 @@ class Slot:
                     # a frozen desktop CLI has no -m: its entry point (desktop/bundle_entry.py) runs the worker
                     command = ([sys.executable, "__acp_mcp__"] if getattr(sys, "frozen", False)
                                else [sys.executable, "-m", "freehand.acp_mcp"])
+                    popen_kw: dict[str, Any] = (
+                        {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                        if os.name == "nt" else {"start_new_session": True}
+                    )
                     self.proc = subprocess.Popen(command,
                                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                                                 stderr=subprocess.DEVNULL, **popen_kw)
                     proc, replies = self.proc, self.replies
                     proc.stdin.write((json.dumps({"name": self.name, "spec": self.spec}) + "\n").encode())
 
@@ -226,7 +237,7 @@ class Broker:
         state.mkdir(exist_ok=True)
         self.lease = (state / "acp.lock").open("a")
         try:
-            fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.lock_file(self.lease, exclusive=True, blocking=False)
         except OSError:
             self.lease.close()
             raise ValueError("This session is already connected to another ACP client.") from None
@@ -238,10 +249,19 @@ class Broker:
         self.sock: socket.socket | None = None
         try:
             old = binding(directory, reconnect=True) or {}
-            self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-", dir="/tmp"))
-            self.path = self.root / "mcp.sock"
-            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.sock.bind(str(self.path))
+            if hasattr(socket, "AF_UNIX") and os.name != "nt":
+                self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-"))
+                self.path = self.root / "mcp.sock"
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.bind(str(self.path))
+                socket_ref = str(self.path)
+            else:
+                self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-"))
+                self.path = self.root / "mcp.tcp"
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.sock.bind(("127.0.0.1", 0))
+                host, port = self.sock.getsockname()
+                socket_ref = f"tcp://{host}:{port}"
             self.sock.listen(16)
             self.sock.settimeout(.1)
             removed = sorted(set(old.get("names", []) + old.get("removed", [])) - specs.keys())
@@ -249,7 +269,7 @@ class Broker:
             info = metadata(directory)
             info["acp_mcp_names"] = sorted(set(removed) | specs.keys())
             session._atomic_write_json(directory / "session.json", info)
-            session._atomic_write_json(directory / MARKER, {"socket": str(self.path), "names": list(specs),
+            session._atomic_write_json(directory / MARKER, {"socket": socket_ref, "names": list(specs),
                                                            "removed": removed})
             self.thread = threading.Thread(target=self.serve, name="freehand-acp-mcp", daemon=True)
             self.thread.start()

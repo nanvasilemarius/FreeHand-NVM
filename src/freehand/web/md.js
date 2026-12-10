@@ -970,6 +970,135 @@ function markdown(source) {
   return out.join("\n");
 }
 
+// Split a Markdown stream into finalized top-level blocks and one active trailing block so streaming renders only
+// re-parse the trailing block (O(1) amortized) while producing output identical to markdown(source).
+function splitMarkdownBlocks(source) {
+  const lines = String(source).replace(/\r\n?/g, "\n").split("\n");
+  const completed = [];
+  const total = lines.length;
+  let index = 0;
+
+  const isFence = (line) => line.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)/);
+  const isHeading = (line) => /^#{1,6}\s/.test(line);
+  const isRule = (line) => /^\s*([-*_])(\s*\1){2,}\s*$/.test(line);
+  const isListItem = (line) => /^\s*([-*+]|\d+[.)])\s+/.test(line);
+  const isQuote = (line) => /^\s*>/.test(line);
+  const isTableStart = (at) => /^\s*\|.*\|\s*$/.test(lines[at] || "")
+    && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(lines[at + 1] || "");
+
+  const findDisplayMathEnd = (start) => {
+    const open = /^\s*(\$\$|\\\[)/.exec(lines[start]);
+    const bare = !open && BARE_ENVS.exec(lines[start]);
+    if (!open && !bare) return null;
+    const close = bare ? `\\end{${bare[1]}}` : open[1] === "$$" ? "$$" : "\\]";
+    const rest = bare ? lines[start] : lines[start].slice(open.index + open[0].length);
+    if (rest.indexOf(close) >= 0) return { end: start, closed: true };
+    for (let cursor = start + 1; cursor < total; cursor++) {
+      if (lines[cursor].indexOf(close) >= 0) return { end: cursor, closed: true };
+    }
+    return { end: total - 1, closed: false };
+  };
+
+  while (index < total) {
+    while (index < total && !lines[index].trim()) index++;
+    if (index >= total) break;
+
+    const line = lines[index];
+    const fence = isFence(line);
+    if (fence) {
+      let cursor = index + 1;
+      while (cursor < total && !lines[cursor].trim().startsWith(fence[1])) cursor++;
+      if (cursor >= total || cursor === total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(lines.slice(index, cursor + 1).join("\n"));
+      index = cursor + 1;
+      continue;
+    }
+
+    const math = findDisplayMathEnd(index);
+    if (math) {
+      if (!math.closed || math.end >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(lines.slice(index, math.end + 1).join("\n"));
+      index = math.end + 1;
+      continue;
+    }
+
+    if (isHeading(line) || isRule(line)) {
+      if (index >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(line);
+      index += 1;
+      continue;
+    }
+
+    if (isTableStart(index)) {
+      let cursor = index + 2;
+      while (cursor < total && /^\s*\|.*\|\s*$/.test(lines[cursor])) cursor++;
+      if (cursor >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(lines.slice(index, cursor).join("\n"));
+      index = cursor;
+      continue;
+    }
+
+    if (isListItem(line)) {
+      let cursor = index;
+      let closed = false;
+      while (cursor < total) {
+        const cur = lines[cursor];
+        const innerFence = /^\s+(```+|~~~+)/.exec(cur);
+        if (innerFence) {
+          cursor++;
+          while (cursor < total && !lines[cursor].trim().startsWith(innerFence[1])) cursor++;
+          if (cursor >= total) return { completed, tail: lines.slice(index).join("\n") };
+          cursor++;
+          continue;
+        }
+        if (!cur.trim()) {
+          let look = cursor + 1;
+          while (look < total && !lines[look].trim()) look++;
+          if (look >= total) return { completed, tail: lines.slice(index).join("\n") };
+          if (isListItem(lines[look]) || /^\s{2,}\S/.test(lines[look])) { cursor = look; continue; }
+          closed = true;
+          break;
+        }
+        if (cursor > index && !isListItem(cur) && !/^\s+/.test(cur)) {
+          closed = true;
+          break;
+        }
+        cursor++;
+      }
+      if (!closed || cursor >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(lines.slice(index, cursor).join("\n"));
+      index = cursor;
+      continue;
+    }
+
+    if (isQuote(line)) {
+      let cursor = index + 1;
+      while (cursor < total && isQuote(lines[cursor])) cursor++;
+      if (cursor >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+      completed.push(lines.slice(index, cursor).join("\n"));
+      index = cursor;
+      continue;
+    }
+
+    let cursor = index + 1;
+    let ended = false;
+    while (cursor < total) {
+      const cur = lines[cursor];
+      if (!cur.trim() || isFence(cur) || isHeading(cur) || isRule(cur) || isListItem(cur) || isQuote(cur)
+          || isTableStart(cursor) || findDisplayMathEnd(cursor)) {
+        ended = true;
+        break;
+      }
+      cursor++;
+    }
+    if (!ended || cursor >= total - 1) return { completed, tail: lines.slice(index).join("\n") };
+    completed.push(lines.slice(index, cursor).join("\n"));
+    index = cursor;
+  }
+
+  return { completed, tail: "" };
+}
+
 // ---- diffs ----------------------------------------------------------------------------------------------------------
 // A unified diff as one block per file, each line marked as added, removed, a hunk header or context.
 // A file's language by its name, for colouring the lines of its diff as code blocks are coloured.

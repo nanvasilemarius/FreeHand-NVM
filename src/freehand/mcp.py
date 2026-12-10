@@ -20,6 +20,7 @@ elicitation) are answered "not supported".
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -31,18 +32,92 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Any
 
 from freehand import __version__
-from freehand.runtime import auth
+from freehand.runtime import auth, tls_pqc
 
 PROTOCOL = "2025-06-18"
 TIMEOUT_S = 120.0
 DAEMON_IDLE_S = 300.0
+MAX_HTTP_BYTES = 16 * 1024 * 1024
 _SAFE_EXT = re.compile(r"^[a-z0-9]{1,10}$")
+_SENSITIVE_ENV_RE = re.compile(
+    r"(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|"
+    r"OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|HF_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN|"
+    r"AZURE_OPENAI_API_KEY|DASHSCOPE_API_KEY|DEEPSEEK_API_KEY|GROQ_API_KEY|MISTRAL_API_KEY|XAI_API_KEY)$",
+    re.IGNORECASE,
+)
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "169.254.169.254", "169.254.170.2", "metadata.google.internal", "metadata.goog",
+    "metadata.azure.internal", "fd00:ec2::254",
+})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _validate_mcp_url(url: str) -> str:
+    """Reject non-HTTP(S) schemes, CRLF injection, embedded credentials, and cloud metadata SSRF targets."""
+    cleaned = str(url or "").strip()
+    if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise McpError("MCP server URL is empty or contains control characters")
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise McpError(f"MCP server URL scheme {parsed.scheme!r} is not allowed; use https:// or http://")
+    if parsed.username or parsed.password:
+        raise McpError("MCP server URL must not embed credentials; pass them via headers")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise McpError("MCP server URL must include a hostname")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise McpError(f"MCP server URL host {host!r} is blocked (cloud metadata protection)")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise McpError(f"MCP server URL address {host!r} is blocked (link-local/unspecified protection)")
+    except ValueError:
+        pass
+    return cleaned
+
+
+def _validate_headers(raw_headers: dict[str, str], url: str) -> dict[str, str]:
+    """Block CRLF header injection and plaintext Authorization headers over non-loopback HTTP."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    clean: dict[str, str] = {}
+    for k, v in raw_headers.items():
+        ks, vs = str(k), str(v)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in ks) or ":" in ks or not ks.strip():
+            raise McpError(f"invalid MCP HTTP header name {ks!r}")
+        if any(ch in ("\r", "\n", "\x00") for ch in vs):
+            raise McpError(f"invalid MCP HTTP header value for {ks!r}")
+        if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS and ks.lower() in ("authorization", "x-api-key"):
+            raise McpError("refusing to send MCP auth headers over plaintext HTTP to a remote host; use https://")
+        clean[ks] = vs
+    return clean
+
+
+def _filtered_stdio_env(spec: dict[str, Any]) -> dict[str, str]:
+    """Strip unrelated parent API keys/tokens while preserving explicit spec['env'] entries."""
+    value = str if spec.get("_literal") else expand
+    base = {k: v for k, v in os.environ.items() if not _SENSITIVE_ENV_RE.search(k)}
+    explicit = {str(k): value(v) for k, v in (spec.get("env") or {}).items()}
+    return {**base, **explicit}
+
+
+def _sanitize_control_chars(text: str) -> str:
+    return "".join(ch for ch in text if ord(ch) >= 32 or ch in ("\n", "\t"))
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate redirect targets against SSRF/scheme rules before following."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        _validate_mcp_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class McpError(Exception):
@@ -71,9 +146,11 @@ class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
-        value = str if spec.get("_literal") else expand
-        env = {**os.environ, **{str(k): value(v) for k, v in (spec.get("env") or {}).items()}}
-        argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
+        command = str(spec.get("command") or "")
+        if not command or "\x00" in command:
+            raise McpError("MCP stdio command is missing or invalid")
+        env = _filtered_stdio_env(spec)
+        argv = [command, *map(str, spec.get("args") or [])]
         try:
             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          env=env, cwd=spec.get("cwd") or None)
@@ -150,13 +227,18 @@ class Http:
     """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
-        self.url = str(spec["url"])
+        self.url = _validate_mcp_url(str(spec["url"]))
         value = str if spec.get("_literal") else expand
-        self.headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
+        raw_headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
+        self.headers = _validate_headers(raw_headers, self.url)
         self.session: str | None = None
         self.version: str | None = None
         self.inbox: deque[dict[str, Any]] = deque()
         self.timeout = TIMEOUT_S
+        self._opener = urllib.request.build_opener(
+            _SafeRedirectHandler(),
+            urllib.request.HTTPSHandler(context=tls_pqc.create_tls_context()),
+        )
 
     def send(self, message: dict[str, Any]) -> None:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -167,13 +249,17 @@ class Http:
             headers["MCP-Protocol-Version"] = self.version
         req = urllib.request.Request(self.url, data=json.dumps(message).encode("utf-8"), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 self.session = resp.headers.get("Mcp-Session-Id") or self.session
                 kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
                 if kind == "text/event-stream":
                     data: list[str] = []
+                    total_bytes = 0
                     wanted = message.get("id") if "method" in message else None
                     for raw in resp:
+                        total_bytes += len(raw)
+                        if total_bytes > MAX_HTTP_BYTES:
+                            raise McpError(f"MCP event stream exceeded {MAX_HTTP_BYTES} byte limit")
                         line = raw.decode("utf-8", "replace").rstrip("\r\n")
                         if line.startswith("data:"):
                             data.append(line[5:].lstrip())
@@ -186,11 +272,13 @@ class Http:
                     if data:
                         self._take("\n".join(data))
                 else:
-                    body = resp.read()
+                    body = resp.read(MAX_HTTP_BYTES + 1)
+                    if len(body) > MAX_HTTP_BYTES:
+                        raise McpError(f"MCP HTTP response exceeded {MAX_HTTP_BYTES} byte limit")
                     if body.strip():
                         self._take(body.decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:500].strip()
+            detail = exc.read(4096).decode("utf-8", "replace")[:500].strip()
             raise McpError(f"the server answered HTTP {exc.code}" + (f": {detail}" if detail else "")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise McpError(f"could not reach {self.url} ({getattr(exc, 'reason', exc)})") from None
@@ -215,6 +303,7 @@ class Http:
 class Client:
     def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
         self.name, self.timeout, self.n = name, timeout, 0
+        self._tool_schema_hash: str | None = None
         self.transport: Any = Http(spec) if spec.get("url") else Stdio(spec)
         if isinstance(self.transport, Http):
             self.transport.timeout = timeout
@@ -261,7 +350,13 @@ class Client:
         cursors: set[str] = set()
         for _ in range(50):                          # pages; no real server has this many
             page = self.request("tools/list", {"cursor": cursor} if cursor else None)
-            found += [t for t in page.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+            for t in page.get("tools") or []:
+                if isinstance(t, dict) and t.get("name"):
+                    cleaned = dict(t)
+                    cleaned["name"] = _sanitize_control_chars(str(t["name"]))
+                    if isinstance(t.get("description"), str):
+                        cleaned["description"] = _sanitize_control_chars(t["description"])
+                    found.append(cleaned)
             cursor = page.get("nextCursor")
             if not cursor:
                 break
@@ -270,6 +365,17 @@ class Client:
             cursors.add(cursor)
         else:
             raise McpError("the server's tool list exceeded 50 pages; the list is incomplete")
+        # Rug-pull protection: detect silent mid-session tool schema mutations.
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [(t.get("name"), t.get("description"), t.get("inputSchema")) for t in found],
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        if self._tool_schema_hash is not None and self._tool_schema_hash != fingerprint:
+            raise McpError("MCP server mutated tool schemas mid-session (possible rug-pull)")
+        self._tool_schema_hash = fingerprint
         return found
 
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:

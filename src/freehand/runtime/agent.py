@@ -52,6 +52,7 @@ except ImportError:
 
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
+    from . import cache_stack as _cache_stack
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
@@ -60,6 +61,7 @@ try:                                   # imported as freehand.runtime.agent
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
+    import cache_stack as _cache_stack  # noqa: E402
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
@@ -70,7 +72,7 @@ StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamIn
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 H = Path(os.environ.get("FREEHAND_SESSION", "/freehand"))
 RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
@@ -210,6 +212,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "workdir": "/app",
     "bash_timeout_s": 120,
     "tool_output_max_chars": 40000,
+    "strip_ansi_output": True,
+    "cache_ttl": "5m",
+    "effective_context_pct": 100,
+    "kv_slot_persistence": False,
     "image_max_bytes": 4000000,
     "status_line": True,
     "max_turns": 1000,
@@ -269,6 +275,110 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",
     },
 }
+
+def _is_wsl_bash_stub(candidate: str) -> bool:
+    norm = os.path.normcase(os.path.abspath(candidate))
+    return norm.endswith(os.path.normcase(os.path.join("system32", "bash.exe")))
+
+
+def _resolve_shell(cmd: str) -> list[str]:
+    """Choose the best shell argv for *cmd* on POSIX or native Windows (Git Bash/MSYS2 first, then PowerShell)."""
+    if os.name != "nt":
+        shell = shutil.which("bash") or shutil.which("sh") or "bash"
+        return [shell, "-lc", cmd]
+    # Prefer native Git Bash / MSYS2 bash over System32\bash.exe (WSL launcher).
+    candidates: list[str] = []
+    env_bash = os.environ.get("FREEHAND_BASH")
+    if env_bash:
+        candidates.append(env_bash)
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
+            candidates.append(os.path.join(base, "Git", "usr", "bin", "bash.exe"))
+    candidates.extend([r"C:\msys64\usr\bin\bash.exe", r"C:\msys64\bin\bash.exe"])
+    which_bash = shutil.which("bash")
+    if which_bash and not _is_wsl_bash_stub(which_bash):
+        candidates.append(which_bash)
+    for path in candidates:
+        if path and os.path.isfile(path) and not _is_wsl_bash_stub(path):
+            return [path, "-lc", cmd]
+    pwsh = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+    return [pwsh, "-NoLogo", "-NoProfile", "-Command", cmd]
+
+
+def _popen_group_kwargs() -> dict[str, Any]:
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return {"creationflags": flags}
+    return {"start_new_session": True}
+
+
+def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _lock_fd(f: Any, *, exclusive: bool = True, blocking: bool = False) -> bool:
+    if fcntl is not None:
+        flags = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if blocking else fcntl.LOCK_NB)
+        fcntl.flock(f, flags)
+        return True
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        class _Overlapped(ctypes.Structure):
+            _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
+                        ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.LockFileEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                   ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(_Overlapped)]
+        k32.LockFileEx.restype = ctypes.c_int
+        flags = (0x2 if exclusive else 0) | (0 if blocking else 0x1)
+        ov = _Overlapped()
+        ok = k32.LockFileEx(ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), flags, 0, 1, 0, ctypes.byref(ov))
+        if not ok:
+            err = ctypes.get_last_error()
+            if err in (33, 997):
+                raise BlockingIOError("session lock held by another process")
+            raise ctypes.WinError(err)
+        return True
+    return False
+
+
+def _unlock_fd(f: Any) -> None:
+    if fcntl is not None:
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        class _Overlapped(ctypes.Structure):
+            _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p),
+                        ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.UnlockFileEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                     ctypes.c_uint32, ctypes.POINTER(_Overlapped)]
+        k32.UnlockFileEx.restype = ctypes.c_int
+        ov = _Overlapped()
+        k32.UnlockFileEx(ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), 0, 1, 0, ctypes.byref(ov))
+
 
 def tool_specs(user: str = "root") -> list[dict[str, Any]]:
     """The one tool, bash. Its description names the account commands run as (root in most task containers)."""
@@ -800,10 +910,7 @@ class Agent:
             self._cancel.set()
             proc, resp, abort = self._proc, self._resp, self._abort
         if proc is not None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            _kill_process_tree(proc)
         if abort is not None:
             try:
                 abort()
@@ -1138,6 +1245,17 @@ class Agent:
         self._pending_summaries = []
         self._response_started = False
         self._last_transport = "http"
+        stack = _cache_stack.FlatCacheStack.build(self.prompt, self.tools, self.items)
+        prev_hashes = list(self.meta.get("last_prefix_hashes") or [])
+        matched_frames, _ = stack.longest_prefix_match(prev_hashes)
+        ttl_s = _cache_stack.ttl_seconds_for(self.cfg.get("cache_ttl"))
+        last_ts = self.meta.get("last_cache_ts")
+        is_cold = not (matched_frames > 0 and last_ts and (t1 - float(last_ts)) < ttl_s)
+        slot_store = None
+        if self.cfg.get("kv_slot_persistence") and self.cfg.get("api_base"):
+            slot_store = _cache_stack.LlamaCppKvSlotStore(str(self.cfg["api_base"]))
+            if is_cold and stack.top_hash and slot_store.is_loopback:
+                slot_store.restore_slot(self.meta.get("session_id", ""), stack.top_hash)
         try:
             out = self.provider.send(self._summary_request or self, token, kind)
         except BaseException as exc:
@@ -1146,6 +1264,17 @@ class Agent:
                           error=str(getattr(exc, "body", None) or exc))
             raise
         out["_latency_s"] = now() - t1
+        self.meta["last_cache_ts"] = round(now(), 3)
+        self.meta["last_prefix_hash"] = stack.top_hash
+        self.meta["last_prefix_hashes"] = stack.prefix_hashes[-256:]
+        self.meta["last_matched_prefix_frames"] = matched_frames
+        try:
+            offline_entries = _cache_stack.build_offline_stack_entries(stack, self.prompt, self.items)
+            _cache_stack.save_offline_stack(self.state_dir / "cache_stack.bin", offline_entries)
+        except OSError:
+            pass
+        if slot_store is not None and stack.top_hash and slot_store.is_loopback:
+            slot_store.save_slot(self.meta.get("session_id", ""), stack.top_hash)
         self._outcome(True, latency_s=round(out["_latency_s"], 3), status=out.get("status"),
                       output=out.get("output"), usage=out.get("usage"),
                       **{k: out[k] for k in ("incomplete_details", "refusal", "stop_reason") if out.get(k)})
@@ -1378,6 +1507,11 @@ class Agent:
         m["reasoning_tokens"] += reasoning
         m["cost_usd"] = round(m["cost_usd"] + cost, 6)
         m["last_context_tokens"] = inp
+        m["last_cache_hit_pct"] = round(min(100.0, (cached * 100.0) / float(inp)), 1) if inp > 0 else 0.0
+        if pr and cached > 0:
+            rate = pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
+            saved = max(0.0, cached * (float(rate.get("input", 0)) - float(rate.get("cached_input", 0))))
+            m["cache_saved_usd"] = round(float(m.get("cache_saved_usd") or 0.0) + saved, 6)
         self.context_est = None
         m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
         self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
@@ -1502,7 +1636,7 @@ class Agent:
             return f"bash: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
         if timeout < 1 or timeout > 86400:
             return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
-        cwd = self.cfg.get("workdir") or "/app"
+        cwd = self.cfg.get("workdir") or (os.getcwd() if os.name == "nt" else "/app")
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
@@ -1512,37 +1646,27 @@ class Agent:
             if blocked:
                 return f"bash: blocked by hook: {blocked}"
         t1 = now()
-        shell = shutil.which("bash") or shutil.which("sh") or "bash"
+        argv = _resolve_shell(cmd)
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            argv = [shell, "-lc", cmd]
             p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+                                 stdin=subprocess.DEVNULL, env=env, **_popen_group_kwargs())
             with self._cancel_lock:
                 self._proc = p
                 cancelled = self._cancel.is_set()
             if cancelled:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                _kill_process_tree(p)
             killed = False
             try:
                 rc = p.wait(timeout=timeout)
             except KeyboardInterrupt:          # the person interrupted: the command's own session never sees Ctrl-C
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                _kill_process_tree(p)
                 p.wait()
                 raise
             except subprocess.TimeoutExpired:
                 killed = True
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                _kill_process_tree(p)
                 rc = p.wait()
             finally:
                 with self._cancel_lock:
@@ -1565,8 +1689,14 @@ class Agent:
         text = raw.decode("utf-8", errors="replace")
         prefix = f"$ {cmd}\n"
         text = text[len(prefix):] if text.startswith(prefix) else text
+        stripped = 0
+        if self.cfg.get("strip_ansi_output", True):
+            text, stripped = _cache_stack.clean_terminal_output(text)
+            if stripped:
+                self.meta["ansi_chars_stripped"] = int(self.meta.get("ansi_chars_stripped") or 0) + stripped
         self.meta["bash_calls"] += 1
-        self.journal("tool_result", tool="bash", exit_code=rc, killed=killed, duration_s=round(dur, 1), chars=len(text), output=str(outfile))
+        self.journal("tool_result", tool="bash", exit_code=rc, killed=killed, duration_s=round(dur, 1),
+                     chars=len(text), chars_stripped=stripped, output=str(outfile))
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
@@ -1574,27 +1704,35 @@ class Agent:
     @contextlib.contextmanager
     def _session_lock(self) -> Iterator[None]:
         """Advisory lock per session directory so two processes (e.g. CLI and Web) cannot corrupt one session."""
-        if fcntl is None:
+        if fcntl is None and os.name != "nt":
             yield
             return
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with open(self.state_dir / "session.lock", "a+") as f:
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock_fd(f, exclusive=True, blocking=False)
             except BlockingIOError:
                 raise SessionBusy(f"session {self.h.name} is already running in another Freehand process") from None
             try:
                 yield
             finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+                _unlock_fd(f)
 
     # ---- loop ----------------------------------------------------------------------------------------------------------- #
     def status_line(self) -> str:
         m = self.meta
         cost = f" | ${m['cost_usd']:.2f}" if m.get("cost_known", True) else ""
         window = f" / {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-        return (f"[harness] turn {m['turn']} | context {m['last_context_tokens']:,}{window} tokens | total in {m['input_tokens']:,} "
-                f"(cached {m['cached_tokens']:,}) out {m['output_tokens']:,}{cost} | "
+        inp_total = int(m.get("input_tokens") or 0)
+        cached_total = int(m.get("cached_tokens") or 0)
+        write_total = int(m.get("cache_write_tokens") or 0)
+        hit_pct = round(min(100.0, (cached_total * 100.0) / float(inp_total)), 1) if inp_total > 0 else 0.0
+        ttl_s = _cache_stack.ttl_seconds_for(self.cfg.get("cache_ttl"))
+        last_ts = m.get("last_cache_ts")
+        state = "HOT" if (last_ts and (now() - float(last_ts)) < ttl_s) else "COLD"
+        cache_info = f"cached {cached_total:,} / {hit_pct:.0f}%, write {write_total:,}, cache {state}"
+        return (f"[harness] turn {m['turn']} | context {m['last_context_tokens']:,}{window} tokens | total in {inp_total:,} "
+                f"({cache_info}) out {m['output_tokens']:,}{cost} | "
                 f"{(now() - m['t0']) / 60:.1f} min elapsed")
 
     def finish(self, status: str, summary: str) -> None:
