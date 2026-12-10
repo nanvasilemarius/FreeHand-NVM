@@ -422,6 +422,101 @@ class Workbench:
         if action == "context-breakdown":
             c, _ = self.context(data)
             return c.context()
+        if action == "context-preview":
+            from freehand.runtime import agent as _agent_mod, native_core as _native_core
+            settings = session.read_settings()
+            cfg = {**_agent_mod.DEFAULT_CONFIG, **settings}
+            if isinstance(data.get("model"), str) and data["model"].strip():
+                cfg["model"] = data["model"].strip()
+            prompt_mode = str(cfg.get("prompt_mode") or "agentic_full").strip().lower()
+            if prompt_mode == "direct_chat":
+                prompt_text = (
+                    "You are a concise, accurate coding assistant. "
+                    "Return clean, complete, runnable code directly.\n"
+                )
+                tool_defs: list[dict[str, Any]] = []
+            elif prompt_mode == "compact_agent":
+                prompt_text = (
+                    "You are a coding agent with one bash tool. "
+                    "Inspect only what you need, write clean code, verify with one command, and reply concisely.\n"
+                )
+                tool_defs = _agent_mod.tool_specs()
+            else:
+                prompt_text = session.PROMPT.read_text(encoding="utf-8") if session.PROMPT.is_file() else ""
+                tool_defs = _agent_mod.tool_specs()
+            system_tokens = round(len(prompt_text) / 4) if prompt_text else 0
+            tool_schema_tokens = round(len(json.dumps(tool_defs)) / 4) if tool_defs else 0
+            used_tokens = system_tokens + tool_schema_tokens
+            window = session.resolve_context_window(cfg)
+            comp = cfg.get("compaction") or {}
+            reserve_tokens = int(comp.get("reserve_tokens") or 16384)
+            raw_cap = int(cfg.get("effective_context_pct") or 100)
+            effective_cap_pct = raw_cap if raw_cap in (25, 40, 50, 100) else 100
+            budget = _native_core.compute_context_budget_native(
+                system_tokens=system_tokens,
+                messages_tokens=0,
+                tool_calls_tokens=tool_schema_tokens,
+                tool_outputs_tokens=0,
+                reasoning_tokens=0,
+                window_tokens=int(window) if window else 0,
+                reserve_tokens=reserve_tokens,
+                effective_cap_percent=effective_cap_pct,
+            )
+            free_tokens = max(0, int(window) - used_tokens) if window else 0
+            used_percent = (
+                float(budget["used_percent"]) if budget is not None
+                else (round(min(100.0, (used_tokens * 100.0) / float(window)), 1) if window else 0.0)
+            )
+            effective_window = (
+                int(budget["effective_window_tokens"]) if budget is not None
+                else ((int(window) * effective_cap_pct) // 100 if window else 0)
+            )
+            effective_used = (
+                float(budget["effective_used_percent"]) if budget is not None
+                else (round(min(100.0, (used_tokens * 100.0) / float(effective_window)), 1) if effective_window else 0.0)
+            )
+            return {
+                "preview": True,
+                "items": [],
+                "tokens": used_tokens,
+                "window": window or None,
+                "breakdown": {
+                    "preview": True,
+                    "system_tokens": system_tokens,
+                    "messages_tokens": 0,
+                    "tool_calls_tokens": tool_schema_tokens,
+                    "tool_outputs_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "images_count": 0,
+                    "used_tokens": used_tokens,
+                    "window_tokens": int(window) if window else 0,
+                    "reserve_tokens": reserve_tokens,
+                    "free_tokens": free_tokens,
+                    "used_percent": used_percent,
+                    "effective_cap_pct": effective_cap_pct,
+                    "effective_window_tokens": effective_window,
+                    "effective_used_percent": effective_used,
+                    "noise_ratio_pct": float(budget["noise_ratio_pct"]) if budget is not None else 0.0,
+                    "rot_risk_level": str(budget["rot_risk_level"]) if budget is not None else "clean",
+                    "preserve_thinking": bool(cfg.get("keep_reasoning_items", True)),
+                    "cache_ttl": str(cfg.get("cache_ttl") or "5m"),
+                    "prompt_mode": prompt_mode,
+                    "prebuffer_budget_tokens": int(cfg.get("prebuffer_budget_tokens") or 0),
+                    "core_engine": _native_core.engine_name(),
+                    "core_abi_version": _native_core.native_abi_version(),
+                    "offline_stack_bytes": 0,
+                    "ssd_bridge": {"block_count": 0, "index_bytes": 0, "data_bytes": 0,
+                                   "staged_count": 0, "archived_count": 0, "blocks": []},
+                    "item_count": 0,
+                    "stack_depth": 1,
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cache_state": "cold",
+                    "ttl_remaining_s": 0,
+                    "cache_hit_pct": 0.0,
+                    "cache_saved_usd": 0.0,
+                },
+            }
         if action == "ssd-bridge":
             c, _ = self.context(data)
             return c.ssd_bridge_overview()
@@ -629,6 +724,23 @@ class Workbench:
             _, _, project = self.place(data)
             require(project, "Project scripts belong to a project; this conversation has none.", 409)
             return {"items": save_scripts(project, data.get("items"))}
+        if action == "context-defaults":
+            key = str(data.get("key") or "")
+            value = data.get("value")
+            if key == "prompt_mode":
+                require(value in ("agentic_full", "compact_agent", "direct_chat"),
+                        "prompt_mode must be 'agentic_full', 'compact_agent', or 'direct_chat'.")
+            elif key == "effective_context_pct":
+                require(type(value) is int and value in (25, 40, 50, 100),
+                        "effective_context_pct must be 25, 40, 50, or 100.")
+            elif key == "cache_ttl":
+                require(value in ("5m", "1h"), "cache_ttl must be '5m' or '1h'.")
+            elif key == "keep_reasoning_items":
+                require(type(value) is bool, "keep_reasoning_items must be true or false.")
+            else:
+                raise WorkbenchError("Unsupported context default setting.")
+            session.save_setting(key, value)
+            return {"ok": True, "key": key, "value": value}
         c, cwd = self.context(data)
         if action == "terminal":
             operation = data.get("action")

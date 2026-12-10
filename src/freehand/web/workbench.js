@@ -3139,7 +3139,7 @@
       pill.setAttribute("aria-expanded", "false");
     };
     const drawPill = (data) => {
-      if (!view.session || !data?.breakdown) {
+      if (!data?.breakdown) {
         pill.hidden = true;
         closePopover();
         return;
@@ -3160,7 +3160,7 @@
       pill.classList.add(`rot-${rot}`);
       if (!hasWindow) pill.classList.add("win-unset");
       pill.hidden = false;
-      pill.title = `${bd.used_tokens.toLocaleString()} tokens`
+      pill.title = (bd.preview ? "Pre-turn baseline · " : "") + `${bd.used_tokens.toLocaleString()} tokens`
         + (hasWindow
           ? ` / ${bd.window_tokens.toLocaleString()} (${bd.used_percent}%)`
           : " · Context window unset (set in Settings → Models)")
@@ -3188,10 +3188,13 @@
       pill.replaceChildren(svg, readout, cacheTag);
     };
     const updateConfig = async (key, value, warnOnHot = false) => {
-      if (!view.session) return;
+      if (!view.session) {
+        await post("context-defaults", { key, value });
+        await refresh(true);
+        return;
+      }
       if (warnOnHot && lastData?.breakdown?.cache_state === "hot") {
-        toast(tr("Heads up: changing thinking history while HOT invalidates the active GPU prefix cache.",
-          "注意：在缓存为 HOT 时更改思考历史会使当前前缀缓存失效。"));
+        toast("Heads up: changing prompt or thinking settings while HOT invalidates the active GPU prefix cache.");
       }
       await api("POST", `/api/sessions/${view.session}/config`, { key, value });
       await refresh(true);
@@ -3384,6 +3387,19 @@
       btnSettings.title = "Open Settings → Context for the clickable SSD Block Grid (#1..#N), per-block restore, handoff brief, and compaction settings.";
       actions.append(btnBridge, btnMask, btnPrune, btnSettings);
 
+      if (!sid) {
+        const preNote = el("div", "ctx-pop-note",
+          "Pre-turn baseline: choose Prompt mode, Effective cap, and Cache TTL before Turn 1.");
+        const openCtx = button("Context settings…", () => { closePopover(); open("context"); });
+        popover.replaceChildren(
+          head, meter, bar, grid, capRow, modeRow,
+          el("div", "ctx-pop-sep"),
+          ttlRow, thinkLabel,
+          el("div", "ctx-pop-sep"),
+          preNote, openCtx,
+        );
+        return;
+      }
       popover.replaceChildren(
         head, meter, bar, grid, capRow, modeRow,
         el("div", "ctx-pop-sep"),
@@ -3393,9 +3409,10 @@
       );
     };
     const refresh = async (redrawOpen = false) => {
-      if (!view.session) { drawPill(null); return; }
       try {
-        const data = await request("context-breakdown", {}, view.session);
+        const data = view.session
+          ? await request("context-breakdown", {}, view.session)
+          : await request("context-preview", view.next?.model ? { model: view.next.model } : {});
         lastData = data;
         drawPill(data);
         if (!popover.hidden || redrawOpen) drawPopover(data);
@@ -3419,9 +3436,9 @@
     });
     addEventListener("freehand-state", () => {
       clearTimeout(refreshTimer);
-      if (!view.session) { drawPill(null); return; }
       refreshTimer = setTimeout(() => refresh(false), 250);
     });
+    setTimeout(() => refresh(false), 300);
     window.freehandContextPopover = { refresh, close: closePopover };
   })();
 

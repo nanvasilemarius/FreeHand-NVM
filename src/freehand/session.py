@@ -537,6 +537,75 @@ def context_window(model: str, *, cache: dict[str, Any] | None = None) -> int | 
             or modelmetadata.lookup(model).get("context_window") or modelmetadata.lookup(bm).get("context_window"))
 
 
+_LOCAL_WINDOW_CACHE: dict[tuple[str, str], tuple[float, int | None]] = {}
+
+
+def resolve_context_window(config: dict[str, Any], model: str | None = None) -> int:
+    """Resolve active context window: explicit config -> cached catalog -> live local loopback /models probe."""
+    explicit = config.get("context_window")
+    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    model_name = str(model if model is not None else config.get("model") or "").strip()
+    known = context_window(model_name)
+    if known:
+        return int(known)
+    api_base = str(config.get("api_base") or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(api_base)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or host not in ("localhost", "127.0.0.1", "::1"):
+        return 0
+    cache_key = (api_base, model_name)
+    cached_entry = _LOCAL_WINDOW_CACHE.get(cache_key)
+    now_ts = time.monotonic()
+    if cached_entry is not None and (now_ts - cached_entry[0]) < 60.0:
+        return int(cached_entry[1] or 0)
+    token = ""
+    api_key_env = str(config.get("api_key_env") or "")
+    if api_key_env:
+        token = os.environ.get(api_key_env) or (auth.Store().load() or {}).get(api_key_env, "") or ""
+        if not token:
+            store_data = auth.Store().load() or {}
+            for bucket in (store_data.get("api_keys"), store_data.get("keys"), store_data.get("env")):
+                if isinstance(bucket, dict) and isinstance(bucket.get(api_key_env), str) and bucket[api_key_env]:
+                    token = bucket[api_key_env]
+                    break
+    found_window: int | None = None
+    try:
+        data = auth.get_json(f"{api_base}/models", token, timeout=1.5)
+        entries = data.get("data") or data.get("models") or []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or item.get("slug") or "")
+            if model_name and item_id and item_id != model_name and len(entries) > 1:
+                continue
+            raw_ctx = (
+                item.get("vram_fit_context_length")
+                or item.get("context_length")
+                or item.get("max_context_length")
+                or item.get("context_window")
+                or item.get("max_model_len")
+                or item.get("n_ctx")
+                or (item.get("meta") or {}).get("n_ctx_train")
+            )
+            if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and 256 <= raw_ctx <= 100_000_000:
+                found_window = raw_ctx
+                break
+    except Exception:
+        found_window = None
+    if found_window is None:
+        try:
+            root_base = api_base[:-3] if api_base.endswith("/v1") else api_base
+            props = auth.get_json(f"{root_base}/props", token, timeout=1.5)
+            n_ctx = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
+            if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and 256 <= n_ctx <= 100_000_000:
+                found_window = n_ctx
+        except Exception:
+            found_window = None
+    _LOCAL_WINDOW_CACHE[cache_key] = (now_ts, found_window)
+    return int(found_window or 0)
+
+
 def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[str, Any]:
     known = (models_cache().get("models") or {}) if cache is None else cache
     metadata = modelmetadata.lookup(model) or modelmetadata.lookup(base_model(model))

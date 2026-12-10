@@ -1110,7 +1110,9 @@ class Controller:
         images_count = sum(int(r.get("images") or 0) for r in rows)
         used_tokens = tokens or (system_tokens + messages_tokens + tool_calls_tokens + tool_outputs_tokens
                                  + reasoning_tokens)
-        window = self.agent.cfg.get("context_window") or 0
+        window = session.resolve_context_window(self.agent.cfg)
+        if window and not self.agent.cfg.get("context_window"):
+            self.agent.cfg["context_window"] = window
         comp = self.agent.cfg.get("compaction") or {}
         reserve_tokens = int(comp.get("reserve_tokens") or 16384)
         free_tokens = max(0, int(window) - used_tokens) if window else 0
