@@ -840,6 +840,7 @@ function closeBlocks(now = false) {
     closePaced(view.text, now);
   }
   view.text = null;
+  view.thinking = null;
 }
 
 // Group related commands for the work thread, without another disclosure row between the turn and its steps.
@@ -1053,6 +1054,8 @@ function rollbackCall() {
   view.callNodes = new Set();
   if (view.text) view.text.node.remove();
   view.text = null;
+  if (view.thinking?.node) view.thinking.node.remove();
+  view.thinking = null;
 }
 
 function retryState(ev) {
@@ -1548,9 +1551,95 @@ function bindReplyImages(node) {
   }
 }
 
+function rawDisplayPrefs() {
+  const p = recall("freehand.appearance", {}) || {};
+  return {
+    showRawTokens: Boolean(p.showRawTokens),
+    showRawThinking: Boolean(p.showRawThinking),
+  };
+}
+
+function approxRawTokens(text) {
+  const s = String(text || "");
+  return s ? Math.max(1, Math.round(s.length / 4)) : 0;
+}
+
+function renderRawTokensView(node, text) {
+  const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
+  const raw = String(text || "");
+  node.dataset.raw = raw;
+  node.classList.add("raw-mode");
+  node._mdFrozen = [];
+  node._mdTailNodes = [];
+  let wrap = node.querySelector(":scope > .raw-tokens-wrap");
+  if (!wrap) {
+    const keep = new Set([...node.querySelectorAll(":scope > .copy-all, :scope > .note.changed, :scope > .foot")]);
+    for (const child of [...node.childNodes]) {
+      if (!keep.has(child)) child.remove();
+    }
+    wrap = el("div", "raw-tokens-wrap");
+    const head = el("div", "raw-tokens-head");
+    const pre = el("pre", "raw-tokens-body");
+    wrap.append(head, pre);
+    const anchor = node.querySelector(":scope > .note.changed") || node.querySelector(":scope > .foot") || null;
+    node.insertBefore(wrap, anchor);
+  }
+  const head = wrap.querySelector(".raw-tokens-head");
+  const pre = wrap.querySelector(".raw-tokens-body");
+  if (head) {
+    head.textContent = `${tr("Raw generated tokens")} · ${raw.length.toLocaleString()} B · ~${approxRawTokens(raw).toLocaleString()} tok`;
+  }
+  if (pre && pre.textContent !== raw) pre.textContent = raw;
+}
+
+function createRawThinkNode(initialText = "") {
+  const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
+  const box = el("details", "raw-think");
+  box.open = true;
+  box.hidden = !rawDisplayPrefs().showRawThinking;
+  const sum = el("summary", "raw-think-head");
+  const pre = el("pre", "raw-think-body");
+  box.append(sum, pre);
+  const entry = { node: box, head: sum, body: pre, raw: "" };
+  const update = (delta) => {
+    entry.raw += String(delta || "");
+    entry.body.textContent = entry.raw;
+    entry.head.textContent = `${tr("Raw thinking tokens")} · ${entry.raw.length.toLocaleString()} B · ~${approxRawTokens(entry.raw).toLocaleString()} tok`;
+  };
+  entry.append = update;
+  if (initialText) update(initialText);
+  return entry;
+}
+
+window.freehandRefreshRawDisplay = () => {
+  const { showRawTokens, showRawThinking } = rawDisplayPrefs();
+  for (const box of log.querySelectorAll(".raw-think")) {
+    box.hidden = !showRawThinking;
+  }
+  for (const node of log.querySelectorAll(".say")) {
+    const raw = node.dataset.raw;
+    if (typeof raw !== "string") continue;
+    if (showRawTokens) {
+      renderRawTokensView(node, raw);
+    } else if (node.classList.contains("raw-mode")) {
+      node.classList.remove("raw-mode");
+      node.querySelector(":scope > .raw-tokens-wrap")?.remove();
+      node._mdFrozen = [];
+      node._mdTailNodes = [];
+      fillSay(node, raw);
+    }
+  }
+};
+
 function fillSay(node, text) {
-  renderMarkdown(node, text);
-  node.dataset.raw = text;
+  if (rawDisplayPrefs().showRawTokens) {
+    renderRawTokensView(node, text);
+  } else {
+    node.classList.remove("raw-mode");
+    node.querySelector(":scope > .raw-tokens-wrap")?.remove();
+    renderMarkdown(node, text);
+    node.dataset.raw = text;
+  }
   node.querySelector(":scope > .copy-all")?.remove();
   const button = el("button", "copy-all act");
   button.type = "button";
@@ -1770,7 +1859,11 @@ function showEvent(ev) {
       if (!view.text) {
         endGroup();
         const node = add(el("div", "say"));
-        view.text = paced(node, (raw) => renderMarkdown(node, raw), () => fillSay(node, node.dataset.raw));
+        view.text = paced(
+          node,
+          (raw) => (rawDisplayPrefs().showRawTokens ? renderRawTokensView(node, raw) : renderMarkdown(node, raw)),
+          () => fillSay(node, node.dataset.raw),
+        );
         view.callNodes?.add(node);
         if (!view.replaying) freshly(node);           // it comes in softly, then grows as it is written
       }
@@ -1783,8 +1876,25 @@ function showEvent(ev) {
       add(sayNode(ev.text, ev.cut ? "say cut" : "say"));
       break;
     case "reasoning":
+      if (ev.delta) {
+        if (!view.thinking) {
+          endGroup();
+          const entry = createRawThinkNode("");
+          add(entry.node);
+          view.thinking = entry;
+          view.callNodes?.add(entry.node);
+        }
+        view.thinking.append(ev.delta);
+        view.thinking.node.hidden = !rawDisplayPrefs().showRawThinking;
+      }
+      break;
     case "thought":
-      // Work is described by tool titles; keep reasoning in session data, not in the conversation UI.
+      if (ev.text) {
+        endGroup();
+        const entry = createRawThinkNode(ev.text);
+        entry.node.open = false;
+        add(entry.node);
+      }
       break;
     case "block_end":
       // Providers can split one reply across text items, even inside a Markdown fence.
@@ -2025,16 +2135,67 @@ function clearStreamStrip() {
   if (host) { host.hidden = true; host.replaceChildren(); }
 }
 
+const RESOURCE_TOAST_WINDOWS_MS = {
+  second: 1000,
+  minute: 60 * 1000,
+  hour: 3600 * 1000,
+  "8hours": 8 * 3600 * 1000,
+};
+const resourceToastHistory = [];
+
+function resourceToastPrefs() {
+  const saved = recall("freehand.resourceToast", null) || {};
+  const win = RESOURCE_TOAST_WINDOWS_MS[saved.window] ? saved.window : "hour";
+  const maxCount = Math.max(1, Math.min(100, Math.round(Number(saved.maxCount) || 1)));
+  return {
+    enabled: saved.enabled !== false,
+    maxCount,
+    window: win,
+  };
+}
+
+window.freehandSetResourceToastPrefs = (cfg = {}) => {
+  const prev = resourceToastPrefs();
+  const next = {
+    enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : prev.enabled,
+    maxCount: cfg.maxCount !== undefined ? Math.max(1, Math.min(100, Math.round(Number(cfg.maxCount) || 1))) : prev.maxCount,
+    window: RESOURCE_TOAST_WINDOWS_MS[cfg.window] ? cfg.window : prev.window,
+  };
+  keep("freehand.resourceToast", next);
+  if (!next.enabled) {
+    for (const old of toastHost.querySelectorAll(".toast.resource-warn")) old.remove();
+  }
+  return next;
+};
+
+function shouldShowResourceWarningToast() {
+  const p = resourceToastPrefs();
+  if (!p.enabled) return false;
+  const now = Date.now();
+  const span = RESOURCE_TOAST_WINDOWS_MS[p.window] || RESOURCE_TOAST_WINDOWS_MS.hour;
+  while (resourceToastHistory.length && (now - resourceToastHistory[0]) >= span) {
+    resourceToastHistory.shift();
+  }
+  if (resourceToastHistory.length >= p.maxCount) return false;
+  resourceToastHistory.push(now);
+  return true;
+}
+
 function handleResourceGuard(ev) {
   window.dispatchEvent(new CustomEvent("freehand-resource-guard", { detail: ev }));
   const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
   const verdict = String(ev.verdict || "ok");
   const detail = `RAM ${ev.ram_pct ?? 0}% · VRAM ${ev.vram_pct ?? 0}% · Commit ${ev.commit_pct ?? 0}%`;
   if (verdict === "critical_stop") {
-    toast(`🛑 ${tr("CRITICAL resource force stop")}: ${detail}`, null, "err");
+    for (const old of toastHost.querySelectorAll(".toast.resource-warn")) old.remove();
+    const node = toast(`🛑 ${tr("CRITICAL resource force stop")}: ${detail}`, null, "err");
+    node.classList.add("resource-crit");
     notice(`${tr("CRITICAL resource force stop")}: ${ev.message || detail}`);
   } else if (verdict === "warn") {
-    toast(`⚠ ${tr("Resource guard warning")}: ${detail}`);
+    if (!shouldShowResourceWarningToast()) return;
+    for (const old of toastHost.querySelectorAll(".toast.resource-warn")) old.remove();
+    const node = toast(`⚠ ${tr("Resource guard warning")}: ${detail}`);
+    node.classList.add("resource-warn");
   }
 }
 

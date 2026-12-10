@@ -613,6 +613,13 @@ class Workbench:
                 "resource_vram_warn_pct": float(cfg_src.get("resource_vram_warn_pct") or 0),
                 "resource_vram_critical_pct": float(cfg_src.get("resource_vram_critical_pct") or 0),
                 "resource_debounce_ticks": int(cfg_src.get("resource_debounce_ticks") or 0),
+                "resource_toast_enabled": bool(cfg_src.get("resource_toast_enabled", True)),
+                "resource_toast_max_count": max(1, min(100, int(cfg_src.get("resource_toast_max_count") or 1))),
+                "resource_toast_window": (
+                    str(cfg_src.get("resource_toast_window") or "hour")
+                    if str(cfg_src.get("resource_toast_window") or "hour") in ("second", "minute", "hour", "8hours")
+                    else "hour"
+                ),
             }
             return {"status": rep, "config": cfg_out, "trace": trace}
         if action == "limits":
@@ -856,6 +863,18 @@ class Workbench:
                 deb = int(data["resource_debounce_ticks"] or 0)
                 require(0 <= deb <= 15, "resource_debounce_ticks must be 0 (Auto) or 1..15.")
                 updates["resource_debounce_ticks"] = deb
+            if "resource_toast_enabled" in data:
+                require(type(data["resource_toast_enabled"]) is bool, "resource_toast_enabled must be true or false.")
+                updates["resource_toast_enabled"] = data["resource_toast_enabled"]
+            if "resource_toast_max_count" in data:
+                cnt = int(data["resource_toast_max_count"] or 1)
+                require(1 <= cnt <= 100, "resource_toast_max_count must be between 1 and 100.")
+                updates["resource_toast_max_count"] = cnt
+            if "resource_toast_window" in data:
+                win = str(data["resource_toast_window"] or "hour")
+                require(win in ("second", "minute", "hour", "8hours"),
+                        "resource_toast_window must be 'second', 'minute', 'hour', or '8hours'.")
+                updates["resource_toast_window"] = win
             for k, v in updates.items():
                 session.save_setting(k, v)
             if data.get("session"):

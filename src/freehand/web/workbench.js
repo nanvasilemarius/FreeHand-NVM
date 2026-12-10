@@ -1271,6 +1271,13 @@
           const st = res.status || {};
           const cfg = res.config || {};
           let enabledRg = cfg.resource_guard !== false;
+          let toastEnabledRg = cfg.resource_toast_enabled !== false;
+          const toastMaxInit = Math.max(1, Math.min(100, Number(cfg.resource_toast_max_count || 1)));
+          let toastWindowRg = ["second", "minute", "hour", "8hours"].includes(String(cfg.resource_toast_window || "hour"))
+            ? String(cfg.resource_toast_window || "hour") : "hour";
+          window.freehandSetResourceToastPrefs?.({
+            enabled: toastEnabledRg, maxCount: toastMaxInit, window: toastWindowRg,
+          });
           const verdict = String(st.verdict || "ok");
           const badgeCls = verdict === "critical_stop" ? "rg-crit" : verdict === "warn" ? "rg-warn" : "rg-ok";
           const badgeTxt = verdict === "critical_stop" ? "CRITICAL" : verdict === "warn" ? "WARN" : "OK";
@@ -1315,7 +1322,23 @@
           const grid = el("div", "rg-inputs");
           grid.append(fRamW.wrap, fRamC.wrap, fVramW.wrap, fVramC.wrap, fDeb.wrap);
 
+          const fToastMax = mkNum(tr("Max warning popups", "最多警告弹窗次数"), toastMaxInit, "1", 1, 100);
+          fToastMax.input.value = String(toastMaxInit);
+          const fToastWinWrap = el("label", "rg-field");
+          fToastWinWrap.append(el("span", "", tr("Popup frequency window", "弹窗频率周期")));
+          const fToastWin = select([
+            ["second", tr("Per second", "每秒")],
+            ["minute", tr("Per minute", "每分钟")],
+            ["hour", tr("Per hour", "每小时")],
+            ["8hours", tr("Per 8 hours", "每 8 小时")],
+          ], toastWindowRg, (v) => { toastWindowRg = v; });
+          fToastWin.setAttribute("aria-label", tr("Popup frequency window", "弹窗频率周期"));
+          fToastWinWrap.append(fToastWin);
+          const toastGrid = el("div", "rg-toast-controls");
+          toastGrid.append(fToastMax.wrap, fToastWinWrap);
+
           const saveRg = button(tr("Save", "保存"), async () => {
+            const toastMaxVal = Math.max(1, Math.min(100, Math.round(Number(fToastMax.input.value) || 1)));
             await post("resource-config", {
               resource_guard: enabledRg,
               resource_warn_pct: fRamW.input.value.trim() ? Number(fRamW.input.value) : 0,
@@ -1323,7 +1346,13 @@
               resource_vram_warn_pct: fVramW.input.value.trim() ? Number(fVramW.input.value) : 0,
               resource_vram_critical_pct: fVramC.input.value.trim() ? Number(fVramC.input.value) : 0,
               resource_debounce_ticks: fDeb.input.value.trim() ? Number(fDeb.input.value) : 0,
+              resource_toast_enabled: toastEnabledRg,
+              resource_toast_max_count: toastMaxVal,
+              resource_toast_window: toastWindowRg,
             }, sid || undefined);
+            window.freehandSetResourceToastPrefs?.({
+              enabled: toastEnabledRg, maxCount: toastMaxVal, window: toastWindowRg,
+            });
             toast(tr("System Resource Guard", "系统资源保护") + " · " + tr("Save", "保存"));
             renderResourceCard();
           }, "ink");
@@ -1333,7 +1362,11 @@
               resource_warn_pct: 0, resource_critical_pct: 0,
               resource_vram_warn_pct: 0, resource_vram_critical_pct: 0,
               resource_debounce_ticks: 0,
+              resource_toast_enabled: true,
+              resource_toast_max_count: 1,
+              resource_toast_window: "hour",
             }, sid || undefined);
+            window.freehandSetResourceToastPrefs?.({ enabled: true, maxCount: 1, window: "hour" });
             toast(tr("Reset to Auto", "重置为自动"));
             renderResourceCard();
           });
@@ -1358,6 +1391,13 @@
               toggle(enabledRg, (on) => { enabledRg = on; }, tr("Enable Resource Guard", "启用资源保护")),
             ),
             grid,
+            card(
+              tr("Resource warning popups", "资源警告弹窗"),
+              tr("Show floating warning popups when RAM/VRAM reaches warning level (Live Logs always record every sample).",
+                "当 RAM/VRAM 达到警告水位时显示浮动警告弹窗（实时日志始终记录每次采样）。"),
+              toggle(toastEnabledRg, (on) => { toastEnabledRg = on; }, tr("Resource warning popups", "资源警告弹窗")),
+            ),
+            toastGrid,
             actions("", resetRg, saveRg),
           );
           resourceSlot.replaceChildren(box);
@@ -3286,7 +3326,26 @@
         card(tr("Font size", "字号"), tr("Applies immediately across conversations and settings", "立即应用于对话和设置界面"), fontSize),
         el("h3", "", tr("Language", "语言")),
         card(tr("Language", "语言"), tr("Of Freehand's own words; the model answers in yours", "界面语言；模型会用你的语言回答"),
-          language));
+          language),
+        el("h3", "", tr("Raw token display", "原始 Token 显示")),
+        card(
+          tr("Show raw generated tokens", "显示原始生成 Token"),
+          tr("Display verbatim unformatted model output tokens live instead of rendered Markdown",
+            "实时显示未经格式化的原始模型输出文本，而非 Markdown 渲染结果"),
+          toggle(Boolean(prefs.showRawTokens), (on) => {
+            change("showRawTokens", on);
+            window.freehandRefreshRawDisplay?.();
+          }, tr("Show raw generated tokens", "显示原始生成 Token")),
+        ),
+        card(
+          tr("Show raw thinking tokens", "显示原始思考 Token"),
+          tr("Stream and display raw model reasoning/thinking tokens whenever the model produces them",
+            "在模型输出推理/思考过程时实时显示原始思考 Token"),
+          toggle(Boolean(prefs.showRawThinking), (on) => {
+            change("showRawThinking", on);
+            window.freehandRefreshRawDisplay?.();
+          }, tr("Show raw thinking tokens", "显示原始思考 Token")),
+        ));
     },
     async shortcuts(body) {
       body.replaceChildren();
@@ -4042,4 +4101,15 @@
 
   applyAppearance();
   syncKeys();
+  // Hydrate persisted resource toast rate-limit settings once on startup.
+  request("resource-status", {}).then((res) => {
+    const cfg = res?.config;
+    if (cfg && typeof window.freehandSetResourceToastPrefs === "function") {
+      window.freehandSetResourceToastPrefs({
+        enabled: cfg.resource_toast_enabled !== false,
+        maxCount: Number(cfg.resource_toast_max_count || 1),
+        window: String(cfg.resource_toast_window || "hour"),
+      });
+    }
+  }).catch(() => {});
 })();

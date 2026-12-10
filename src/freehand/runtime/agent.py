@@ -252,6 +252,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "resource_vram_warn_pct": 0,
     "resource_vram_critical_pct": 0,
     "resource_debounce_ticks": 0,
+    "resource_toast_enabled": True,
+    "resource_toast_max_count": 1,
+    "resource_toast_window": "hour",
     "subprocess_max_ram_mb": 0,
     "_doc": {
         "model": "logical model name sent to the API (the proxy at api_base maps it to deployments)",
@@ -301,6 +304,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "resource_vram_warn_pct": "GPU VRAM warning threshold percent (0 = Auto hardware-adaptive 85-94%)",
         "resource_vram_critical_pct": "GPU VRAM solo critical force-stop percent (0 = Auto hardware-adaptive 97-99.5%)",
         "resource_debounce_ticks": "sustained critical ticks before force-stop (0 = Auto 2-4 ticks)",
+        "resource_toast_enabled": "show floating UI warning popups for resource warnings (Live Logs always log)",
+        "resource_toast_max_count": "maximum resource warning popups allowed per chosen time window (1..100)",
+        "resource_toast_window": "rate-limit window for resource warning popups: second | minute | hour | 8hours",
         "subprocess_max_ram_mb": "optional Windows Job Object RAM ceiling per bash subprocess in MB (0 = 50% host RAM)",
         "accounts": "gateway prefix -> one account behind it, e.g. {\"gw-\": \"team-a\"}: gw-gpt-6-astra is "
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",

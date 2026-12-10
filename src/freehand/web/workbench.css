@@ -549,3 +549,14 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .rg-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
 .rg-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
 .rg-field input { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: 12px; }
+.rg-toast-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 2px; }
+.rg-toast-controls select { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 12px; }
+
+/* Raw generated tokens & raw thinking tokens inspector blocks */
+.raw-think { margin: 8px 0 10px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--surface) 88%, var(--accent) 4%); overflow: hidden; }
+.raw-think-head { cursor: pointer; user-select: none; padding: 6px 10px; font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--surface) 92%, transparent); border-bottom: 1px solid var(--line); }
+.raw-think:not([open]) .raw-think-head { border-bottom: 0; }
+.raw-think-body { margin: 0; padding: 10px 12px; max-height: 280px; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+.raw-tokens-wrap { border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--bg) 92%, var(--surface)); overflow: hidden; margin: 4px 0; }
+.raw-tokens-head { padding: 5px 10px; font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); }
+.raw-tokens-body { margin: 0; padding: 10px 12px; max-height: 520px; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.48; white-space: pre-wrap; word-break: break-word; color: var(--ink); }

@@ -131,3 +131,42 @@ def test_probe_system_memory_full_returns_ram_and_commit():
     assert r_t > 0
     assert 0 < r_u <= r_t
     assert c_t >= 0 and c_u >= 0
+
+
+def test_resource_toast_rate_limit_settings_defaults_and_validation(tmp_path, monkeypatch):
+    from freehand import session
+    from freehand.runtime import agent as _agent
+    from freehand.workbench import Workbench, WorkbenchError
+
+    monkeypatch.setattr(session.auth, "home", lambda: tmp_path)
+    assert _agent.DEFAULT_CONFIG["resource_toast_enabled"] is True
+    assert _agent.DEFAULT_CONFIG["resource_toast_max_count"] == 1
+    assert _agent.DEFAULT_CONFIG["resource_toast_window"] == "hour"
+
+    wb = Workbench(hub=None)
+    res = wb.post("resource-config", {
+        "resource_toast_enabled": False,
+        "resource_toast_max_count": 3,
+        "resource_toast_window": "8hours",
+    })
+    assert res["ok"] is True
+    assert res["updated"]["resource_toast_enabled"] is False
+    assert res["updated"]["resource_toast_max_count"] == 3
+    assert res["updated"]["resource_toast_window"] == "8hours"
+
+    status = wb.get("resource-status", {})
+    assert status["config"]["resource_toast_enabled"] is False
+    assert status["config"]["resource_toast_max_count"] == 3
+    assert status["config"]["resource_toast_window"] == "8hours"
+
+    try:
+        wb.post("resource-config", {"resource_toast_window": "weekly"})
+        raise AssertionError("Expected WorkbenchError for invalid window")
+    except WorkbenchError as exc:
+        assert "resource_toast_window" in str(exc)
+
+    try:
+        wb.post("resource-config", {"resource_toast_max_count": 999})
+        raise AssertionError("Expected WorkbenchError for out-of-range max_count")
+    except WorkbenchError as exc:
+        assert "resource_toast_max_count" in str(exc)

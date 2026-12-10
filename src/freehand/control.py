@@ -1814,7 +1814,7 @@ class Controller:
                 raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
                                    else f"The reasoning effort of {model} cannot be set.")
         if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard",
-                   "auto_vctx_offload", "resource_guard"):
+                   "auto_vctx_offload", "resource_guard", "resource_toast_enabled"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
         elif key in ("resource_warn_pct", "resource_critical_pct", "resource_vram_warn_pct",
@@ -1825,6 +1825,12 @@ class Controller:
         elif key == "resource_debounce_ticks":
             if type(value) is not int or not (0 <= value <= 15):
                 raise ControlError("resource_debounce_ticks must be 0 (Auto) or 1..15.")
+        elif key == "resource_toast_max_count":
+            if type(value) is not int or not (1 <= value <= 100):
+                raise ControlError("resource_toast_max_count must be between 1 and 100.")
+        elif key == "resource_toast_window":
+            if value not in ("second", "minute", "hour", "8hours"):
+                raise ControlError("resource_toast_window must be 'second', 'minute', 'hour', or '8hours'.")
         elif key == "cache_ttl":
             if value not in ("5m", "1h"):
                 raise ControlError("cache_ttl must be '5m' or '1h'.")
