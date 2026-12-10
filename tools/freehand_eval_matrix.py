@@ -182,9 +182,10 @@ def run_live_matrix(live_url: str, model: str, modes: list[str], efforts: list[s
                     {"role": "user", "content": prompt_user},
                 ],
                 "stream": False,
-                "max_tokens": 1024,
+                "max_tokens": 2048,
                 "temperature": 0.2 if eff == "off" else 0.5,
                 "enable_thinking": eff != "off",
+                "chat_template_kwargs": {"enable_thinking": eff != "off"},
             }
             headers = {"Content-Type": "application/json"}
             if api_key:
