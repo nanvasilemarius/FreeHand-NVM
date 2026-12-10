@@ -41,6 +41,13 @@ MAXIMUM_OFFLINE_FRAMES = 256
 OFFLINE_HEADER_BYTES = 24
 # Per-entry byte size of the deterministic FHCS v1 offline binary stack file.
 OFFLINE_ENTRY_BYTES = 40
+# Header byte size of the deterministic FHBI v1 Key-Value SSD Block Index file.
+SSD_INDEX_HEADER_BYTES = 24
+# Per-record byte size of the deterministic FHBI v1 Key-Value SSD Block Index file.
+SSD_INDEX_RECORD_BYTES = 80
+# Minimum and latest supported C ABI versions.
+MINIMUM_ABI_VERSION = 1
+EXPECTED_ABI_V2_VERSION = 2
 
 
 class _AbiContextInput(ctypes.Structure):
@@ -129,6 +136,35 @@ class _AbiSmartSelectReport(ctypes.Structure):
         ("offloaded_tokens", ctypes.c_uint64),
         ("selected_count", ctypes.c_uint32),
         ("offloaded_count", ctypes.c_uint32),
+    ]
+
+
+class _AbiSsdBlockKey(ctypes.Structure):
+    _fields_ = [
+        ("block_id", ctypes.c_uint32),
+        ("token_count", ctypes.c_uint32),
+        ("tier", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("content_hash_lo", ctypes.c_uint64),
+        ("content_hash_hi", ctypes.c_uint64),
+        ("prefix_hash_lo", ctypes.c_uint64),
+        ("prefix_hash_hi", ctypes.c_uint64),
+        ("keyword_bloom_u64", ctypes.c_uint64),
+        ("payload_offset_u64", ctypes.c_uint64),
+        ("payload_bytes_u32", ctypes.c_uint32),
+        ("sync_generation_u32", ctypes.c_uint32),
+        ("payload_crc64", ctypes.c_uint64),
+    ]
+
+
+class _AbiPrebufferPlanReport(ctypes.Structure):
+    _fields_ = [
+        ("staged_count", ctypes.c_uint32),
+        ("archived_count", ctypes.c_uint32),
+        ("staged_tokens", ctypes.c_uint64),
+        ("archived_tokens", ctypes.c_uint64),
+        ("saved_percent_tenths", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
     ]
 
 
@@ -258,24 +294,74 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
     ]
     library.freehand_abi_smart_select_stack.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_compute_payload_crc64"):
+        library.freehand_abi_compute_payload_crc64.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_compute_payload_crc64.restype = ctypes.c_uint64
 
-def _load_native_library() -> tuple[ctypes.CDLL | None, str]:
-    """Attempt to load freehand_core shared library and verify ABI v1 compatibility."""
+        library.freehand_abi_serialize_ssd_index.argtypes = [
+            ctypes.POINTER(_AbiSsdBlockKey),
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        library.freehand_abi_serialize_ssd_index.restype = ctypes.c_uint32
+
+        library.freehand_abi_deserialize_ssd_index.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiSsdBlockKey),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.freehand_abi_deserialize_ssd_index.restype = ctypes.c_uint32
+
+        library.freehand_abi_plan_prebuffer_bridge.argtypes = [
+            ctypes.POINTER(_AbiSsdBlockKey),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_uint32,
+            ctypes.POINTER(_AbiPrebufferPlanReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_plan_prebuffer_bridge.restype = ctypes.c_uint32
+
+
+def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
+    """Attempt to load freehand_core shared library and verify ABI v1/v2 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
         try:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
-            if int(loaded_library.freehand_abi_version()) == EXPECTED_ABI_VERSION:
-                return loaded_library, str(candidate_path)
+            abi_ver = int(loaded_library.freehand_abi_version())
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V2_VERSION:
+                return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
-    return None, ""
+    return None, "", 0
 
 
 # Loaded C99 shared library handle (None when running in pure-Python container fallback mode).
-_NATIVE_LIBRARY, _NATIVE_LIBRARY_PATH = _load_native_library()
+_NATIVE_LIBRARY, _NATIVE_LIBRARY_PATH, _NATIVE_ABI_VERSION = _load_native_library()
+
+
+def native_abi_version() -> int:
+    """Return the loaded C ABI version (2 for v2 SSD bridge, 1 for v1, 0 for fallback)."""
+    return _NATIVE_ABI_VERSION
 
 
 def is_native_core_loaded() -> bool:
@@ -650,3 +736,143 @@ def sanitize_usage_note_native(raw_note: str, max_bytes: int = 300) -> str | Non
     if status_code != 0:
         return None
     return out_buffer.value.decode("utf-8", "replace")
+
+
+def compute_payload_crc64_native(payload_bytes: bytes) -> int | None:
+    """Compute FNV-64 integrity checksum for an SSD block payload in C99 (ABI v2)."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 2:
+        return None
+    length = len(payload_bytes)
+    if length == 0:
+        dummy = (ctypes.c_uint8 * 1)()
+        return int(_NATIVE_LIBRARY.freehand_abi_compute_payload_crc64(dummy, 0))
+    buf = (ctypes.c_uint8 * length).from_buffer_copy(payload_bytes)
+    return int(_NATIVE_LIBRARY.freehand_abi_compute_payload_crc64(buf, length))
+
+
+def _ssd_entries_to_c_array(entries: list[dict[str, Any]]) -> Any:
+    """Convert Python SSD key dicts into a ctypes array of _AbiSsdBlockKey."""
+    bounded = entries[:MAXIMUM_OFFLINE_FRAMES]
+    c_array = (_AbiSsdBlockKey * max(1, len(bounded)))()
+    for index, entry in enumerate(bounded):
+        content_lo, content_hi = _split_hex_digest_128(str(entry.get("content_hash") or ""))
+        prefix_lo, prefix_hi = _split_hex_digest_128(str(entry.get("prefix_hash") or ""))
+        c_array[index] = _AbiSsdBlockKey(
+            block_id=max(1, int(entry.get("block_id", index + 1))),
+            token_count=max(0, int(entry.get("token_count", 0))),
+            tier=max(0, int(entry.get("tier", 1))),
+            flags=max(0, int(entry.get("flags", 0))),
+            content_hash_lo=content_lo,
+            content_hash_hi=content_hi,
+            prefix_hash_lo=prefix_lo,
+            prefix_hash_hi=prefix_hi,
+            keyword_bloom_u64=int(entry.get("keyword_bloom_u64", 0)) & 0xFFFFFFFFFFFFFFFF,
+            payload_offset_u64=max(0, int(entry.get("payload_offset_u64", 0))),
+            payload_bytes_u32=max(0, int(entry.get("payload_bytes_u32", 0))),
+            sync_generation_u32=max(0, int(entry.get("sync_generation_u32", 0))),
+            payload_crc64=int(entry.get("payload_crc64", 0)) & 0xFFFFFFFFFFFFFFFF,
+        )
+    return c_array, len(bounded)
+
+
+def serialize_ssd_index_native(entries: list[dict[str, Any]], sync_generation: int = 1) -> bytes | None:
+    """Serialize Key-Value SSD Block Index into checksummed FHBI v1 bytes in C99."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 2:
+        return None
+    c_array, count = _ssd_entries_to_c_array(entries)
+    capacity = SSD_INDEX_HEADER_BYTES + (count * SSD_INDEX_RECORD_BYTES)
+    out_buffer = (ctypes.c_uint8 * max(1, capacity))()
+    bytes_written = ctypes.c_size_t(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_serialize_ssd_index(
+        c_array,
+        count,
+        max(0, int(sync_generation)),
+        ctypes.sizeof(_AbiSsdBlockKey),
+        out_buffer,
+        capacity,
+        ctypes.byref(bytes_written),
+    )
+    if status_code != 0:
+        return None
+    return bytes(out_buffer[: bytes_written.value])
+
+
+def deserialize_ssd_index_native(raw_bytes: bytes) -> tuple[list[dict[str, Any]], int] | None:
+    """Deserialize and verify checksummed FHBI v1 Key-Value SSD Index bytes in C99."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 2 or not raw_bytes:
+        return None
+    in_buffer = (ctypes.c_uint8 * len(raw_bytes)).from_buffer_copy(raw_bytes)
+    out_array = (_AbiSsdBlockKey * MAXIMUM_OFFLINE_FRAMES)()
+    entry_count = ctypes.c_uint32(0)
+    sync_generation = ctypes.c_uint32(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_deserialize_ssd_index(
+        in_buffer,
+        len(raw_bytes),
+        out_array,
+        MAXIMUM_OFFLINE_FRAMES,
+        ctypes.sizeof(_AbiSsdBlockKey),
+        ctypes.byref(entry_count),
+        ctypes.byref(sync_generation),
+    )
+    if status_code != 0:
+        return None
+    result: list[dict[str, Any]] = []
+    for index in range(int(entry_count.value)):
+        item = out_array[index]
+        result.append({
+            "block_id": int(item.block_id),
+            "token_count": int(item.token_count),
+            "tier": int(item.tier),
+            "flags": int(item.flags),
+            "content_hash": f"{int(item.content_hash_lo):016x}{int(item.content_hash_hi):016x}",
+            "prefix_hash": f"{int(item.prefix_hash_lo):016x}{int(item.prefix_hash_hi):016x}",
+            "keyword_bloom_u64": int(item.keyword_bloom_u64),
+            "payload_offset_u64": int(item.payload_offset_u64),
+            "payload_bytes_u32": int(item.payload_bytes_u32),
+            "sync_generation_u32": int(item.sync_generation_u32),
+            "payload_crc64": int(item.payload_crc64),
+        })
+    return result, int(sync_generation.value)
+
+
+def plan_prebuffer_bridge_native(
+    entries: list[dict[str, Any]],
+    *,
+    query_bloom_u64: int,
+    prebuffer_token_budget: int,
+    keep_recent_blocks: int,
+    is_cache_hot: bool,
+) -> tuple[list[bool], dict[str, Any]] | None:
+    """Invoke C99 monotonic SSD-to-GPU Pre-Buffer Staging Planner (ABI v2)."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 2:
+        return None
+    c_array, count = _ssd_entries_to_c_array(entries)
+    if count == 0:
+        return [], {
+            "staged_count": 0, "archived_count": 0,
+            "staged_tokens": 0, "archived_tokens": 0, "saved_percent": 0.0,
+        }
+    stage_mask = (ctypes.c_uint8 * count)()
+    abi_report = _AbiPrebufferPlanReport()
+    status_code = _NATIVE_LIBRARY.freehand_abi_plan_prebuffer_bridge(
+        c_array,
+        count,
+        ctypes.sizeof(_AbiSsdBlockKey),
+        int(query_bloom_u64) & 0xFFFFFFFFFFFFFFFF,
+        max(0, int(prebuffer_token_budget)),
+        max(0, int(keep_recent_blocks)),
+        1 if is_cache_hot else 0,
+        stage_mask,
+        count,
+        ctypes.byref(abi_report),
+        ctypes.sizeof(abi_report),
+    )
+    if status_code != 0:
+        return None
+    return [bool(stage_mask[i]) for i in range(count)], {
+        "staged_count": int(abi_report.staged_count),
+        "archived_count": int(abi_report.archived_count),
+        "staged_tokens": int(abi_report.staged_tokens),
+        "archived_tokens": int(abi_report.archived_tokens),
+        "saved_percent": round(int(abi_report.saved_percent_tenths) / 10.0, 1),
+    }

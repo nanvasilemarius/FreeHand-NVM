@@ -1344,10 +1344,105 @@
             toast(tr("Handoff brief copied to clipboard", "交接摘要已复制到剪贴板"));
           }, "quiet-btn");
           const refreshBtn = button(tr("Refresh", "刷新"), () => renderBreakdown(), "quiet-btn");
+          // Interactive SSD Block Grid -> Pre-Buffer Bridge -> GPU widget.
+          const bridgeHost = el("div", "ssd-bridge-card");
+          const pinnedSet = new Set([1]);
+          let bridgeSearch = "";
+          let bridgeBudget = Number(bd.prebuffer_budget_tokens || 0);
+          const renderBridgeGrid = async () => {
+            try {
+              const br = await request("ssd-bridge", { session: sid });
+              if (!active(body)) return;
+              const flow = el("div", "ssd-bridge-flow");
+              const ssdNode = el("span", "ssd-flow-node",
+                `SSD: ${br.block_count} blocks (${size((br.index_bytes || 0) + (br.data_bytes || 0))})`);
+              ssdNode.title = `Content-addressed FHBI v1 index (${br.index_bytes} B) + deduplicated value log (${br.data_bytes} B), gen #${br.sync_generation}.`;
+              const brNode = el("span", "ssd-flow-node bridge",
+                `Pre-Buffer Bridge: ${br.staged_count} staged · ${br.archived_count} archived`);
+              brNode.title = "Strict ascending order staging bridge sending pinned + matched + recent blocks into GPU memory.";
+              const gpuNode = el("span", "ssd-flow-node gpu", isHot ? "GPU: HOT" : "GPU: COLD");
+              gpuNode.title = isHot
+                ? "GPU KV prefix is currently HOT; stage only when COLD or when you want a smaller working prefix."
+                : "GPU KV prefix is COLD ($0 cache bust); ideal moment to stage selected blocks from SSD.";
+              flow.append(ssdNode, el("span", "", "→"), brNode, el("span", "", "→"), gpuNode);
+
+              const gridBox = el("div", "ssd-block-grid");
+              const q = bridgeSearch.trim().toLowerCase();
+              for (const blk of (br.blocks || [])) {
+                const isBase = blk.block_id === 1;
+                const isPinned = isBase || pinnedSet.has(blk.block_id);
+                const matches = Boolean(q && String(blk.preview || "").toLowerCase().includes(q));
+                const tile = el("button", "ssd-tile"
+                  + (isBase ? " is-base" : "")
+                  + (isPinned ? " is-pinned" : "")
+                  + (blk.archived ? " is-archived" : "")
+                  + (matches ? " is-match" : ""));
+                tile.type = "button";
+                tile.title = `Block #${blk.block_id} · ${blk.tokens} tok · key=${blk.content_key}`
+                  + (blk.archived ? " · ARCHIVED ON SSD (click to restore verbatim)" : isBase ? " · Pinned base" : " · Click to pin/unpin for Pre-Buffer Bridge")
+                  + (blk.preview ? `\n${blk.preview}` : "");
+                const top = el("span", "ssd-tile-id");
+                top.append(el("span", "", `#${blk.block_id}`),
+                  el("span", "", blk.archived ? "SSD" : isBase ? "BASE" : isPinned ? "PIN" : "GPU"));
+                tile.append(top, el("span", "ssd-tile-meta", `${blk.tokens}t · ${blk.content_key}`));
+                tile.addEventListener("click", async () => {
+                  if (blk.archived) {
+                    const res = await post("ssd-bridge-restore", { session: sid, block_id: blk.block_id, confirm: true });
+                    toast(`Restored SSD block #${res.restored_block_id} verbatim (CRC64 verified).`);
+                    renderBreakdown();
+                    return;
+                  }
+                  if (isBase) return;
+                  if (pinnedSet.has(blk.block_id)) pinnedSet.delete(blk.block_id);
+                  else pinnedSet.add(blk.block_id);
+                  renderBridgeGrid();
+                });
+                gridBox.append(tile);
+              }
+              const ctrlRow = el("div", "ssd-bridge-controls");
+              const searchBox = el("input");
+              searchBox.type = "search";
+              searchBox.placeholder = "Filter SSD blocks / Bridge keywords…";
+              searchBox.value = bridgeSearch;
+              searchBox.addEventListener("input", () => { bridgeSearch = searchBox.value; renderBridgeGrid(); });
+              const budgetSel = el("select");
+              budgetSel.title = "Maximum token budget for the SSD-to-GPU Pre-Buffer Bridge.";
+              for (const [bVal, bTxt] of [[0, "Auto budget"], [2048, "2k tokens"], [4096, "4k tokens"],
+                [8192, "8k tokens"], [16384, "16k tokens"], [32768, "32k tokens"]]) {
+                const o = el("option", "", bTxt);
+                o.value = String(bVal);
+                o.selected = bridgeBudget === bVal;
+                budgetSel.append(o);
+              }
+              budgetSel.addEventListener("change", () => { bridgeBudget = Number(budgetSel.value); });
+              const stageBtn = button("Stage Selected → GPU Pre-Buffer", async () => {
+                const res = await post("ssd-bridge-stage", {
+                  session: sid, confirm: true, focus: bridgeSearch,
+                  pinned_blocks: [...pinnedSet], budget_tokens: bridgeBudget, keep_recent: 4,
+                });
+                const savedPct = res.plan_report?.saved_percent ?? 0;
+                toast(res.archived_items
+                  ? `Bridged blocks [${(res.staged_ids || []).join(", ")}] to GPU · archived ${res.archived_items} blocks (${savedPct}% saved).`
+                  : `Indexed ${res.bridge?.block_count || 0} blocks on SSD; all fit inside Pre-Buffer budget.`);
+                renderBreakdown();
+              }, "ink");
+              stageBtn.title = "Keep Block #1, pinned tiles, keyword matches, and recent tail in GPU memory; archive unselected blocks as 1-line SSD pointers (1-click restorable).";
+              ctrlRow.append(searchBox, budgetSel, stageBtn);
+              bridgeHost.replaceChildren(
+                heading("SSD Block Grid → Pre-Buffer Bridge → GPU"),
+                flow,
+                gridBox,
+                ctrlRow,
+              );
+            } catch {
+              // Ignore transient errors if session closes mid-fetch.
+            }
+          };
           const panel = el("div", "ctx-panel");
           panel.append(
             heading(tr("Context window breakdown", "上下文窗口明细"), refreshBtn),
             bar, summary,
+            bridgeHost,
             card(tr("Manual context actions", "手动上下文操作"),
               tr("Inspect prefix cache economics, mask/prune bulky logs, or copy a structured checkpoint — never runs without your click.",
                 "查看前缀缓存收益、遮蔽/裁剪冗长日志或导出交接摘要——仅在你手动点击时执行。"),
@@ -1355,6 +1450,7 @@
             actions("", maskBtn, pruneBtn, handoffBtn),
           );
           breakdownSlot.replaceChildren(panel);
+          renderBridgeGrid();
         } catch (err) {
           if (active(body)) breakdownSlot.replaceChildren(text(err.message, "wb-error"));
         }
@@ -3191,6 +3287,21 @@
       capSel.addEventListener("change", () => guard(() => updateConfig("effective_context_pct", Number(capSel.value)))());
       capRow.append(capSel);
 
+      const modeRow = el("div", "ctx-pop-ctrl");
+      const modeLabel = el("span", "ctx-pop-key ctx-has-tip", "Prompt mode");
+      modeLabel.title = "Agentic Full (frontier models, default), Compact Agent (~140t + bash for 3B–14B), or Direct Chat (0-tool clean chat like Unsloth).";
+      modeRow.append(modeLabel);
+      const modeSel = el("select");
+      modeSel.title = modeLabel.title;
+      for (const [mVal, mTxt] of [["agentic_full", "Agentic Full"], ["compact_agent", "Compact Agent (~140t)"], ["direct_chat", "Direct Chat (0-tool)"]]) {
+        const opt = el("option", "", mTxt);
+        opt.value = mVal;
+        opt.selected = String(bd.prompt_mode || "agentic_full") === mVal;
+        modeSel.append(opt);
+      }
+      modeSel.addEventListener("change", () => guard(() => updateConfig("prompt_mode", modeSel.value, true))());
+      modeRow.append(modeSel);
+
       const cacheHead = el("div", "ctx-pop-section");
       const cacheBadge = el("span", `ctx-pill-tag ctx-has-tip ${isHot ? "hot" : "cold"}`,
         isHot ? `HOT · ${fmtTtl(bd.ttl_remaining_s)}` : "COLD · $0 bust");
@@ -3211,9 +3322,10 @@
       addCacheRow("Cache writes / saved",
         `${shortTok(bd.cache_write_tokens)} · $${Number(bd.cache_saved_usd || 0).toFixed(4)}`,
         "Tokens written into prompt cache and estimated USD saved relative to uncached input token pricing.");
-      addCacheRow("Flat stack (SSD index)",
-        `${bd.stack_depth || 0} frames · ${bd.offline_stack_bytes ? size(bd.offline_stack_bytes) : "pending"}`,
-        "Checksummed FHCS v1 offline flat-stack index saved to .state/cache_stack.bin with 64-bit keyword Bloom filters per frame.");
+      const ssd = bd.ssd_bridge || {};
+      addCacheRow("SSD → Bridge → GPU",
+        `${ssd.block_count || 0} blk (${size((ssd.index_bytes || 0) + (ssd.data_bytes || 0))}) · ${ssd.staged_count || 0} GPU / ${ssd.archived_count || 0} SSD`,
+        "Content-addressed FHBI v1 Key-Value SSD Block Store cloning blocks while HOT for fast selective Pre-Buffer Bridge staging on COLD resumes.");
 
       const ttlRow = el("div", "ctx-pop-ctrl");
       const ttlLabel = el("span", "ctx-pop-key ctx-has-tip", "Cache TTL");
@@ -3247,14 +3359,15 @@
       focusInput.addEventListener("input", () => { focusDraft = focusInput.value; });
 
       const actions = el("div", "ctx-pop-actions");
-      const btnReload = button("Smart Cold Reload (SSD)", async () => {
-        const res = await post("context-smart-reload", { confirm: true, focus: focusDraft, keep_recent: 6 }, sid);
-        toast(res.offloaded_items
-          ? `Offloaded ${res.offloaded_items} items (${res.saved_chars.toLocaleString()} chars) to SSD pointers.`
-          : "Stack indexed on SSD; all frames already within budget.");
+      const btnBridge = button("Stage Pre-Buffer Bridge", async () => {
+        const res = await post("ssd-bridge-stage", { confirm: true, focus: focusDraft, keep_recent: 4 }, sid);
+        const pctSaved = res.plan_report?.saved_percent ?? 0;
+        toast(res.archived_items
+          ? `Bridged [${(res.staged_ids || []).join(", ")}] to GPU · archived ${res.archived_items} blocks (${pctSaved}% saved).`
+          : "All blocks cloned on SSD and already fit inside Pre-Buffer budget.");
         if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
       }, "ink");
-      btnReload.title = "Persist full stack to SSD and offload unselected old bulky outputs to 1-line SSD pointers while keeping pinned base, keyword matches, and recent turns in order.";
+      btnBridge.title = "Clone all blocks to SSD (FHBI v1), stage Block #1 + keyword matches + recent tail through the C99 Pre-Buffer Bridge, and archive unselected blocks as 1-click restorable SSD pointers.";
       const btnMask = button("Mask older outputs", async () => {
         const res = await post("context-mask", { confirm: true, keep_recent: 6, min_chars: 400 }, sid);
         toast(`Masked ${res.masked_items || 0} outputs (${(res.saved_chars || 0).toLocaleString()} chars saved).`);
@@ -3267,12 +3380,12 @@
         if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
       });
       btnPrune.title = "Truncate oversized older tool outputs above 4,000 characters while keeping the last 4 turns intact.";
-      const btnSettings = button("Context settings…", () => { closePopover(); open("context"); });
-      btnSettings.title = "Open Settings → Context for full item inspection, handoff brief generation, and optional compaction settings.";
-      actions.append(btnReload, btnMask, btnPrune, btnSettings);
+      const btnSettings = button("SSD Block Grid…", () => { closePopover(); open("context"); });
+      btnSettings.title = "Open Settings → Context for the clickable SSD Block Grid (#1..#N), per-block restore, handoff brief, and compaction settings.";
+      actions.append(btnBridge, btnMask, btnPrune, btnSettings);
 
       popover.replaceChildren(
-        head, meter, bar, grid, capRow,
+        head, meter, bar, grid, capRow, modeRow,
         el("div", "ctx-pop-sep"),
         cacheHead, cacheGrid, ttlRow, thinkLabel,
         el("div", "ctx-pop-sep"),

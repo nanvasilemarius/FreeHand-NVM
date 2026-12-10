@@ -1176,6 +1176,16 @@ class Controller:
         )
         offline_bin = self.dir / ".state" / "cache_stack.bin"
         offline_stack_bytes = offline_bin.stat().st_size if offline_bin.is_file() else 0
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        ssd_entries, ssd_gen = _ssd_bridge.load_ssd_index(self.dir / ".state")
+        if not ssd_entries and self.agent.items:
+            try:
+                ssd_entries, ssd_gen = _ssd_bridge.sync_session_blocks(
+                    self.dir / ".state", prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
+                )
+            except OSError:
+                ssd_entries, ssd_gen = [], 0
+        ssd_summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", ssd_entries, ssd_gen)
         breakdown = {
             "system_tokens": system_tokens,
             "messages_tokens": messages_tokens,
@@ -1195,8 +1205,12 @@ class Controller:
             "rot_risk_level": rot_risk_level,
             "preserve_thinking": bool(self.agent.cfg.get("keep_reasoning_items", True)),
             "cache_ttl": str(self.agent.cfg.get("cache_ttl") or "5m"),
+            "prompt_mode": str(self.agent.cfg.get("prompt_mode") or "agentic_full"),
+            "prebuffer_budget_tokens": int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
             "core_engine": _native_core.engine_name(),
+            "core_abi_version": _native_core.native_abi_version(),
             "offline_stack_bytes": offline_stack_bytes,
+            "ssd_bridge": ssd_summary,
             "item_count": len(rows),
             "stack_depth": len(stack.frames),
             "prefix_hash": stack.top_hash[:16],
@@ -1368,6 +1382,130 @@ class Controller:
             "context": self.context(),
         }
 
+    def ssd_bridge_overview(self) -> dict[str, Any]:
+        """Sync and return the Content-Addressed Key-Value SSD Block Grid for this session."""
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        tools_list = list(getattr(self.agent, "tools", []) or [])
+        entries, gen = _ssd_bridge.sync_session_blocks(self.dir / ".state", prompt_text, tools_list, self.agent.items)
+        summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", entries, gen)
+        previews = ["System prompt & tool schema"] + [item_summary(it)["preview"] for it in self.agent.items]
+        for blk in summary["blocks"]:
+            pos = int(blk["block_id"]) - 1
+            blk["preview"] = previews[pos] if 0 <= pos < len(previews) else ""
+        return summary
+
+    def stage_prebuffer_bridge(
+        self,
+        focus_query: str = "",
+        pinned_blocks: list[int] | None = None,
+        budget_tokens: int = 0,
+        keep_recent: int = 4,
+    ) -> dict[str, Any]:
+        """Human-triggered SSD -> Pre-Buffer Bridge -> GPU staging: keep pinned/matched/tail blocks, archive rest."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before staging the Pre-Buffer Bridge.")
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        tools_list = list(getattr(self.agent, "tools", []) or [])
+        state_dir = self.dir / ".state"
+        entries, _gen = _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        keep_recent = max(1, min(int(keep_recent), 50))
+        pinned_set = {int(b) for b in (pinned_blocks or []) if isinstance(b, int) or str(b).isdigit()}
+        window = int(self.agent.cfg.get("context_window") or 0)
+        cap_pct = int(self.agent.cfg.get("effective_context_pct") or 100)
+        if budget_tokens > 0:
+            target_budget = max(512, min(int(budget_tokens), 200_000))
+        elif int(self.agent.cfg.get("prebuffer_budget_tokens") or 0) > 0:
+            target_budget = int(self.agent.cfg["prebuffer_budget_tokens"])
+        elif window > 0:
+            target_budget = max(1024, (window * cap_pct) // 100)
+        else:
+            target_budget = max(1024, sum(int(e["token_count"]) for e in entries) // 2)
+        stage_mask, plan_report = _ssd_bridge.plan_prebuffer_bridge(
+            entries,
+            query_text=str(focus_query or ""),
+            pinned_block_ids=pinned_set,
+            prebuffer_token_budget=target_budget,
+            keep_recent_blocks=keep_recent,
+            is_cache_hot=False,
+        )
+        archived_items = 0
+        saved_chars = 0
+        staged_ids = [int(entries[i]["block_id"]) for i, kept in enumerate(stage_mask) if kept]
+        for idx in range(1, min(len(stage_mask), len(self.agent.items) + 1)):
+            if stage_mask[idx]:
+                continue
+            item = self.agent.items[idx - 1]
+            if not isinstance(item, dict):
+                continue
+            block_id = int(entries[idx]["block_id"])
+            key_hex = str(entries[idx].get("content_hash") or "")[:8]
+            stub = f"[SSD block #{block_id} archived · {entries[idx]['token_count']} tok · key={key_hex} · pull via bridge]"
+            item_type = item.get("type")
+            item_role = item.get("role")
+            if item_type == "function_call_output" and isinstance(item.get("output"), str):
+                out = item["output"]
+                if len(out) > 160 and "[SSD block #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["output"] = stub
+                    archived_items += 1
+            elif item_role == "tool" and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > 160 and "[SSD block #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    archived_items += 1
+            elif item_role in ("user", "assistant") and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > 280 and "[SSD block #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    archived_items += 1
+            elif isinstance(item.get("content"), list):
+                changed = False
+                for block in item["content"]:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        text = block.get("content")
+                        if isinstance(text, str) and len(text) > 160 and "[SSD block #" not in text:
+                            saved_chars += max(0, len(text) - len(stub))
+                            block["content"] = stub
+                            changed = True
+                if changed:
+                    archived_items += 1
+        if archived_items:
+            self.agent.save_transcript()
+        _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        return {
+            "archived_items": archived_items,
+            "saved_chars": saved_chars,
+            "staged_ids": staged_ids,
+            "plan_report": plan_report,
+            "bridge": self.ssd_bridge_overview(),
+            "context": self.context(),
+        }
+
+    def restore_ssd_block(self, block_id: int) -> dict[str, Any]:
+        """O(1) seek+read restore of an archived SSD block verbatim back into active GPU context."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before restoring an SSD block.")
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        state_dir = self.dir / ".state"
+        entries, _gen = _ssd_bridge.load_ssd_index(state_dir)
+        target_id = int(block_id)
+        entry = next((e for e in entries if int(e.get("block_id", 0)) == target_id), None)
+        if entry is None or target_id < 2 or (target_id - 2) >= len(self.agent.items):
+            raise ControlError(f"SSD block #{target_id} was not found in this session's index.")
+        restored = _ssd_bridge.read_block_payload(state_dir, entry)
+        if not isinstance(restored, dict):
+            raise ControlError(f"SSD block #{target_id} failed FNV-64 integrity verification or could not be read.")
+        self.agent.items[target_id - 2] = restored
+        self.agent.save_transcript()
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        tools_list = list(getattr(self.agent, "tools", []) or [])
+        _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        return {"restored_block_id": target_id, "bridge": self.ssd_bridge_overview(), "context": self.context()}
+
     def handoff_brief(self, focus: str = "") -> str:
         """Build a clean local Markdown handoff brief (Claude Code / Codex style) without calling any model."""
         ctx = self.context()
@@ -1415,6 +1553,12 @@ class Controller:
         elif key == "effective_context_pct":
             if type(value) is not int or value not in (25, 40, 50, 100):
                 raise ControlError("effective_context_pct must be 25, 40, 50, or 100.")
+        elif key == "prompt_mode":
+            if value not in ("agentic_full", "compact_agent", "direct_chat"):
+                raise ControlError("prompt_mode must be 'agentic_full', 'compact_agent', or 'direct_chat'.")
+        elif key == "prebuffer_budget_tokens":
+            if type(value) is not int or (value != 0 and not (512 <= value <= 200_000)):
+                raise ControlError("prebuffer_budget_tokens must be 0 (auto) or 512..200000.")
         elif key == "compaction":
             from freehand.runtime.compaction import validate
             try:
@@ -1443,7 +1587,7 @@ class Controller:
         cfg.update(changes)
         session._atomic_write_json(self.dir / "config.json", cfg)
         self.agent.cfg.update(changes)
-        if key == "progress_updates":
+        if key in ("progress_updates", "prompt_mode"):
             self.agent.load_prompt()
         self.mine()                                  # a switch of API is journaled
         if key in ("model", "reasoning_effort"):

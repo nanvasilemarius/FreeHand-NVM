@@ -39,6 +39,7 @@ $CoreSources = @(
     (Join-Path $NativeDir "core\freehand_cache_stack.c"),
     (Join-Path $NativeDir "core\freehand_terminal_cleaner.c"),
     (Join-Path $NativeDir "core\freehand_offline_stack.c"),
+    (Join-Path $NativeDir "core\freehand_ssd_bridge.c"),
     (Join-Path $NativeDir "core\freehand_native_abi.c")
 )
 $SharedSources = $CoreSources + @(
@@ -51,23 +52,35 @@ $MainSource = Join-Path $NativeDir "platform\windows\freehand_windows_main.c"
 $Libs = @("-luser32", "-lgdi32", "-lole32", "-lshell32", "-ladvapi32", "-ldwmapi", "-luuid")
 $OutExe = Join-Path $DistDir "Freehand.exe"
 $OutDll = Join-Path $DistDir "freehand_core.dll"
+$StageExe = Join-Path $ObjDir "Freehand.stage.exe"
+$StageDll = Join-Path $ObjDir "freehand_core.stage.dll"
 
-& $Gcc @StrictFlags -DFREEHAND_BUILD_SHARED=1 -shared @CoreSources -o $OutDll
+function Install-LockedSafe([string]$Source, [string]$Dest) {
+    try {
+        Copy-Item -Force $Source $Dest -ErrorAction Stop
+    } catch {
+        $Old = "$Dest.old"
+        if (Test-Path $Old) { Remove-Item -Force $Old -ErrorAction SilentlyContinue }
+        try {
+            Move-Item -Force $Dest $Old -ErrorAction Stop
+            Copy-Item -Force $Source $Dest -ErrorAction Stop
+            Write-Host "Hot-swapped in-use binary: $Dest (previous copy moved to .old)"
+        } catch {
+            Write-Warning "Skipped locked binary copy $Dest (still in use): $_"
+        }
+    }
+}
+
+& $Gcc @StrictFlags -DFREEHAND_BUILD_SHARED=1 -shared @CoreSources -o $StageDll
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& $Gcc @StrictFlags -municode -mwindows @SharedSources $MainSource $ResObj -o $OutExe @Libs
+& $Gcc @StrictFlags -municode -mwindows @SharedSources $MainSource $ResObj -o $StageExe @Libs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-try {
-    Copy-Item -Force $OutDll (Join-Path $LegacyDistDir "freehand_core.dll") -ErrorAction Stop
-} catch {
-    Write-Warning "Skipped legacy dist copy of freehand_core.dll (file in use): $_"
-}
-try {
-    Copy-Item -Force $OutExe (Join-Path $LegacyDistDir "Freehand.exe") -ErrorAction Stop
-} catch {
-    Write-Warning "Skipped legacy dist copy of Freehand.exe (app currently running): $_"
-}
+Install-LockedSafe $StageDll $OutDll
+Install-LockedSafe $StageExe $OutExe
+Install-LockedSafe $StageDll (Join-Path $LegacyDistDir "freehand_core.dll")
+Install-LockedSafe $StageExe (Join-Path $LegacyDistDir "Freehand.exe")
 $Hash = (Get-FileHash -Algorithm SHA384 -Path $OutExe).Hash.ToLowerInvariant()
 $DllHash = (Get-FileHash -Algorithm SHA384 -Path $OutDll).Hash.ToLowerInvariant()
 @("$Hash  Freehand.exe", "$DllHash  freehand_core.dll") | Set-Content -Encoding ascii (Join-Path $DistDir "SHA384SUMS-windows.txt")

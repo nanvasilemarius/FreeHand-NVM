@@ -450,3 +450,29 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
   background: var(--bg); color: var(--ink); font: inherit; box-sizing: border-box; }
 .ctx-pop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ctx-pop-actions .btn { font-size: 12px; padding: 5px 9px; flex: 1 1 auto; justify-content: center; }
+
+/* Visual SSD Block Grid -> Pre-Buffer Bridge -> GPU widget in Settings -> Context */
+.ssd-bridge-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid var(--hair); background: var(--fill); }
+.ssd-bridge-flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px;
+  font-variant-numeric: tabular-nums; color: var(--soft); }
+.ssd-flow-node { padding: 3px 8px; border-radius: 8px; border: 1px solid var(--hair); background: var(--raised);
+  color: var(--ink); font-weight: 500; }
+.ssd-flow-node.bridge { border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok); }
+.ssd-flow-node.gpu { border-color: color-mix(in srgb, #ef4444 45%, transparent); }
+.ssd-block-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; }
+.ssd-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 8px;
+  border-radius: 9px; border: 1px solid var(--hair); background: var(--raised); color: var(--ink);
+  font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; text-align: left;
+  transition: border-color .15s, background .15s, transform .1s; }
+.ssd-tile:hover { border-color: color-mix(in srgb, var(--ink) 35%, transparent); }
+.ssd-tile.is-base { border-color: #8b5cf6; }
+.ssd-tile.is-pinned { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--raised)); }
+.ssd-tile.is-archived { border-style: dashed; border-color: #d97706; opacity: .88; }
+.ssd-tile.is-match { box-shadow: 0 0 0 1.5px #3b82f6; }
+.ssd-tile-id { font-weight: 700; font-size: 12px; display: flex; width: 100%; justify-content: space-between; }
+.ssd-tile-meta { font-size: 10.5px; color: var(--muted); }
+.ssd-bridge-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ssd-bridge-controls select, .ssd-bridge-controls input { padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--hair); background: var(--bg); color: var(--ink); font: inherit; }
+.ssd-bridge-controls select option { background-color: var(--bg); color: var(--ink); }

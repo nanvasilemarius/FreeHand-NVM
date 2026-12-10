@@ -19,6 +19,7 @@ set(FREEHAND_CORE_SOURCES
     core/freehand_cache_stack.c
     core/freehand_terminal_cleaner.c
     core/freehand_offline_stack.c
+    core/freehand_ssd_bridge.c
     core/freehand_native_abi.c
 )
 

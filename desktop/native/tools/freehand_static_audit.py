@@ -42,6 +42,7 @@ WIN_C_SOURCES = [
     CORE_DIR / "freehand_cache_stack.c",
     CORE_DIR / "freehand_terminal_cleaner.c",
     CORE_DIR / "freehand_offline_stack.c",
+    CORE_DIR / "freehand_ssd_bridge.c",
     CORE_DIR / "freehand_native_abi.c",
     WIN_DIR / "freehand_windows_encoding.c",
     WIN_DIR / "freehand_windows_server.c",
@@ -58,6 +59,7 @@ CORE_ONLY_SOURCES = [
     CORE_DIR / "freehand_cache_stack.c",
     CORE_DIR / "freehand_terminal_cleaner.c",
     CORE_DIR / "freehand_offline_stack.c",
+    CORE_DIR / "freehand_ssd_bridge.c",
     CORE_DIR / "freehand_native_abi.c",
 ]
 

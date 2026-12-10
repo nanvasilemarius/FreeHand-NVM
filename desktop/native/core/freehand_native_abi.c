@@ -351,3 +351,135 @@ uint32_t freehand_abi_smart_select_stack(
     report_out->offloaded_count = core_report.offloaded_count;
     return (uint32_t)FREEHAND_STATUS_OK;
 }
+
+uint64_t freehand_abi_compute_payload_crc64(
+    const uint8_t *payload_bytes,
+    size_t payload_length
+)
+{
+    return freehand_compute_payload_crc64(payload_bytes, payload_length);
+}
+
+static freehand_status_t freehand_load_ssd_keys(
+    const freehand_ssd_block_key_t *entries,
+    uint32_t entry_count,
+    uint32_t sync_generation,
+    size_t entry_struct_size,
+    freehand_ssd_block_index_t *index_out
+)
+{
+    /* Key record copy index. */
+    uint32_t index = 0u;
+
+    if ((entry_struct_size != sizeof(freehand_ssd_block_key_t))
+            || (entry_count > (uint32_t)FREEHAND_CACHE_STACK_CAPACITY)) {
+        return FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    if ((entry_count > 0u) && (entries == NULL)) {
+        return FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    (void)freehand_zero_memory(index_out, sizeof(*index_out), sizeof(*index_out));
+    index_out->count = entry_count;
+    index_out->sync_generation = sync_generation;
+    for (index = 0u; index < entry_count; index++) {
+        index_out->entries[index] = entries[index];
+    }
+    return FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_serialize_ssd_index(
+    const freehand_ssd_block_key_t *entries,
+    uint32_t entry_count,
+    uint32_t sync_generation,
+    size_t entry_struct_size,
+    uint8_t *buffer_out,
+    size_t buffer_capacity,
+    size_t *bytes_written_out
+)
+{
+    /* Bounded SSD key index struct. */
+    freehand_ssd_block_index_t index_table;
+    /* Load status code. */
+    freehand_status_t status = freehand_load_ssd_keys(
+        entries, entry_count, sync_generation, entry_struct_size, &index_table
+    );
+
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    return (uint32_t)freehand_serialize_ssd_index(&index_table, buffer_out, buffer_capacity, bytes_written_out);
+}
+
+uint32_t freehand_abi_deserialize_ssd_index(
+    const uint8_t *buffer_bytes,
+    size_t buffer_length,
+    freehand_ssd_block_key_t *entries_out,
+    uint32_t entries_capacity,
+    size_t entry_struct_size,
+    uint32_t *entry_count_out,
+    uint32_t *sync_generation_out
+)
+{
+    /* Deserialized SSD key index. */
+    freehand_ssd_block_index_t index_table;
+    /* Core status code. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+    /* Record copy index. */
+    uint32_t index = 0u;
+
+    if ((entries_out == NULL) || (entry_count_out == NULL) || (sync_generation_out == NULL)
+            || (entry_struct_size != sizeof(freehand_ssd_block_key_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    status = freehand_deserialize_ssd_index(buffer_bytes, buffer_length, &index_table);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    if (index_table.count > entries_capacity) {
+        return (uint32_t)FREEHAND_STATUS_BUFFER_TOO_SMALL;
+    }
+    for (index = 0u; index < index_table.count; index++) {
+        entries_out[index] = index_table.entries[index];
+    }
+    *entry_count_out = index_table.count;
+    *sync_generation_out = index_table.sync_generation;
+    return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_plan_prebuffer_bridge(
+    const freehand_ssd_block_key_t *entries,
+    uint32_t entry_count,
+    size_t entry_struct_size,
+    uint64_t query_bloom_u64,
+    uint64_t prebuffer_token_budget,
+    uint32_t keep_recent_blocks,
+    uint32_t is_cache_hot,
+    uint8_t *stage_mask_out,
+    uint32_t stage_mask_capacity,
+    freehand_prebuffer_plan_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    /* Bounded SSD key index struct. */
+    freehand_ssd_block_index_t index_table;
+    /* Intermediate status code. */
+    freehand_status_t status = FREEHAND_STATUS_INVALID_ARGUMENT;
+
+    if ((report_out == NULL) || (report_struct_size != sizeof(*report_out))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    status = freehand_load_ssd_keys(entries, entry_count, 0u, entry_struct_size, &index_table);
+    if (status != FREEHAND_STATUS_OK) {
+        return (uint32_t)status;
+    }
+    return (uint32_t)freehand_plan_prebuffer_bridge(
+        &index_table,
+        query_bloom_u64,
+        prebuffer_token_budget,
+        keep_recent_blocks,
+        is_cache_hot != 0u,
+        stage_mask_out,
+        stage_mask_capacity,
+        report_out
+    );
+}

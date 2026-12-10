@@ -26,6 +26,7 @@
 #include "freehand_cache_stack.h"
 #include "freehand_context_budget.h"
 #include "freehand_offline_stack.h"
+#include "freehand_ssd_bridge.h"
 #include "freehand_terminal_cleaner.h"
 #include "freehand_usage_guard.h"
 
@@ -42,7 +43,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 1u
+    FREEHAND_NATIVE_ABI_VERSION = 2u
 };
 
 typedef struct freehand_abi_context_input {
@@ -241,6 +242,45 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_smart_select_stack(
     uint8_t *keep_mask_out,
     uint32_t keep_mask_capacity,
     freehand_abi_smart_select_report_t *report_out,
+    size_t report_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint64_t freehand_abi_compute_payload_crc64(
+    const uint8_t *payload_bytes,
+    size_t payload_length
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_serialize_ssd_index(
+    const freehand_ssd_block_key_t *entries,
+    uint32_t entry_count,
+    uint32_t sync_generation,
+    size_t entry_struct_size,
+    uint8_t *buffer_out,
+    size_t buffer_capacity,
+    size_t *bytes_written_out
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_deserialize_ssd_index(
+    const uint8_t *buffer_bytes,
+    size_t buffer_length,
+    freehand_ssd_block_key_t *entries_out,
+    uint32_t entries_capacity,
+    size_t entry_struct_size,
+    uint32_t *entry_count_out,
+    uint32_t *sync_generation_out
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_plan_prebuffer_bridge(
+    const freehand_ssd_block_key_t *entries,
+    uint32_t entry_count,
+    size_t entry_struct_size,
+    uint64_t query_bloom_u64,
+    uint64_t prebuffer_token_budget,
+    uint32_t keep_recent_blocks,
+    uint32_t is_cache_hot,
+    uint8_t *stage_mask_out,
+    uint32_t stage_mask_capacity,
+    freehand_prebuffer_plan_report_t *report_out,
     size_t report_struct_size
 );
 

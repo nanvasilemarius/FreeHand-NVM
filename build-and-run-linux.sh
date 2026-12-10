@@ -54,6 +54,7 @@ CORE_SOURCES=(
   "$NATIVE_DIR/core/freehand_cache_stack.c"
   "$NATIVE_DIR/core/freehand_terminal_cleaner.c"
   "$NATIVE_DIR/core/freehand_offline_stack.c"
+  "$NATIVE_DIR/core/freehand_ssd_bridge.c"
   "$NATIVE_DIR/core/freehand_native_abi.c"
 )
 

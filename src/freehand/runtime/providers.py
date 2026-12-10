@@ -1024,7 +1024,10 @@ class Chat:
             messages = _chat_mark_anthropic_cache(messages, getattr(agent, "request_ends", None), cfg)
         stream = bool(cfg.get("stream", True))
         body: dict[str, Any] = {"model": deployment(cfg["model"], cfg.get("accounts")), "messages": messages,
-                                "tools": self.tools(agent.tools), "stream": stream}
+                                "stream": stream}
+        chat_tools = self.tools(agent.tools)
+        if chat_tools:
+            body["tools"] = chat_tools
         if cfg.get("prompt_cache_key", True) and any(
             h in host for h in ("openai.com", "azure.com", "localhost", "127.0.0.1")
         ):

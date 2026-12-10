@@ -504,6 +504,12 @@
     "Focus keywords for Smart Cold Reload (optional)…": "智能冷重载关键词（可选）…",
     "Smart Cold Reload (SSD)": "智能冷重载 (SSD)", "Mask older outputs": "屏蔽旧输出",
     "Prune bulky": "裁剪冗长输出", "Context settings…": "上下文设置…",
+    "Prompt mode": "提示词模式", "Agentic Full": "完整代理模式",
+    "Compact Agent (~140t)": "精简代理 (~140t)", "Direct Chat (0-tool)": "直接对话（无工具）",
+    "SSD → Bridge → GPU": "SSD → 预缓冲桥 → GPU", "Stage Pre-Buffer Bridge": "预缓冲桥接至 GPU",
+    "SSD Block Grid…": "SSD 块网格…", "SSD Block Grid → Pre-Buffer Bridge → GPU": "SSD 块网格 → 预缓冲桥 → GPU",
+    "Stage Selected → GPU Pre-Buffer": "将所选块桥接至 GPU", "Filter SSD blocks / Bridge keywords…": "筛选 SSD 块或桥接关键词…",
+    "Auto budget": "自动预算",
     "Start a new conversation": "新建会话", "Open Settings": "打开设置",
     "Hide the sidebar": "隐藏侧栏", "Show sessions sidebar": "显示会话侧栏",
     "Session menu": "会话菜单", "Close panel": "关闭面板", "Close find bar": "关闭查找栏",
@@ -1012,6 +1018,8 @@
     "Enter sends · {MOD}Enter queues · Shift+Enter new line",
     "Enter steers · {MOD}Enter queues · Esc stops",
     "Enter sends for the next step · {MOD}Enter queues · Esc stops",
+    "Prompt mode", "Agentic Full", "Compact Agent (~140t)", "Direct Chat (0-tool)",
+    "Stage Pre-Buffer Bridge", "SSD Block Grid…", "Stage Selected → GPU Pre-Buffer",
   ];
   const EXTRA_PACK_VALS = {
     de: [
@@ -1043,6 +1051,8 @@
       "Enter sendet · {MOD}Enter reiht ein · Shift+Enter neue Zeile",
       "Enter steuert · {MOD}Enter reiht ein · Esc stoppt",
       "Enter sendet für nächsten Schritt · {MOD}Enter reiht ein · Esc stoppt",
+      "Prompt-Modus", "Agent Vollständig", "Kompakt-Agent (~140t)", "Direkt-Chat (0 Tools)",
+      "Pre-Buffer-Bridge stagen", "SSD-Blockgitter…", "Auswahl → GPU Pre-Buffer",
     ],
     fr: [
       "Désactivé", "Activé", "Faible", "Moyen", "Élevé", "Très élevé", "Max", "Modèle",
@@ -1073,6 +1083,8 @@
       "Entrée envoie · {MOD}Entrée met en file · Maj+Entrée nouvelle ligne",
       "Entrée oriente · {MOD}Entrée met en file · Échap arrête",
       "Entrée envoie pour l'étape suivante · {MOD}Entrée met en file · Échap arrête",
+      "Mode d'invite", "Agent complet", "Agent compact (~140t)", "Chat direct (0 outil)",
+      "Préparer pont pré-tampon", "Grille de blocs SSD…", "Envoyer sélection → Pré-tampon GPU",
     ],
     es: [
       "Desactivado", "Activado", "Bajo", "Medio", "Alto", "Muy alto", "Máx", "Modelo",
@@ -1103,6 +1115,8 @@
       "Enter envía · {MOD}Enter encola · Shift+Enter nueva línea",
       "Enter dirige · {MOD}Enter encola · Esc detiene",
       "Enter envía para el siguiente paso · {MOD}Enter encola · Esc detiene",
+      "Modo de prompt", "Agente completo", "Agente compacto (~140t)", "Chat directo (0 herramientas)",
+      "Preparar puente pre-búfer", "Cuadrícula SSD…", "Enviar selección → Pre-búfer GPU",
     ],
     it: [
       "Off", "On", "Basso", "Medio", "Alto", "Molto alto", "Max", "Modello",
@@ -1133,6 +1147,8 @@
       "Invio manda · {MOD}Invio accoda · Shift+Invio nuova riga",
       "Invio guida · {MOD}Invio accoda · Esc ferma",
       "Invio manda al passo successivo · {MOD}Invio accoda · Esc ferma",
+      "Modalità prompt", "Agente completo", "Agente compatto (~140t)", "Chat diretta (0 strumenti)",
+      "Prepara ponte pre-buffer", "Griglia blocchi SSD…", "Invia selezione → Pre-buffer GPU",
     ],
     pt: [
       "Desligado", "Ligado", "Baixo", "Médio", "Alto", "Muito alto", "Máx", "Modelo",
@@ -1163,6 +1179,8 @@
       "Enter envia · {MOD}Enter coloca em fila · Shift+Enter nova linha",
       "Enter orienta · {MOD}Enter coloca em fila · Esc para",
       "Enter envia para o próximo passo · {MOD}Enter coloca em fila · Esc para",
+      "Modo de prompt", "Agente completo", "Agente compacto (~140t)", "Chat direto (0 ferramentas)",
+      "Preparar ponte pré-buffer", "Grelha de blocos SSD…", "Enviar seleção → Pré-buffer GPU",
     ],
     nl: [
       "Uit", "Aan", "Laag", "Gemiddeld", "Hoog", "Extra hoog", "Max", "Model",
@@ -1193,6 +1211,8 @@
       "Enter verzendt · {MOD}Enter zet in wachtrij · Shift+Enter nieuwe regel",
       "Enter stuurt bij · {MOD}Enter zet in wachtrij · Esc stopt",
       "Enter verzendt voor volgende stap · {MOD}Enter zet in wachtrij · Esc stopt",
+      "Prompt-modus", "Volledige agent", "Compacte agent (~140t)", "Directe chat (0 tools)",
+      "Pre-buffer bridge klaarzetten", "SSD-blokraster…", "Selectie → GPU Pre-buffer",
     ],
     pl: [
       "Wył.", "Wł.", "Niski", "Średni", "Wysoki", "Bardzo wysoki", "Maks.", "Model",
@@ -1223,6 +1243,8 @@
       "Enter wysyła · {MOD}Enter kolejkuje · Shift+Enter nowa linia",
       "Enter kieruje · {MOD}Enter kolejkuje · Esc zatrzymuje",
       "Enter wysyła do kolejnego kroku · {MOD}Enter kolejkuje · Esc zatrzymuje",
+      "Tryb promptu", "Pełny agent", "Kompaktowy agent (~140t)", "Czat bezpośredni (0 narzędzi)",
+      "Przygotuj mostek pre-bufora", "Siatka bloków SSD…", "Wyślij wybrane → Pre-bufor GPU",
     ],
     ro: [
       "Oprit", "Pornit", "Scăzut", "Mediu", "Ridicat", "Foarte ridicat", "Maxim", "Model",
@@ -1253,6 +1275,8 @@
       "Enter trimite · {MOD}Enter pune în coadă · Shift+Enter linie nouă",
       "Enter ghidează · {MOD}Enter pune în coadă · Esc oprește",
       "Enter trimite pentru pasul următor · {MOD}Enter pune în coadă · Esc oprește",
+      "Mod prompt", "Agent complet", "Agent compact (~140t)", "Chat direct (0 unelte)",
+      "Pregătește puntea pre-buffer", "Grilă blocuri SSD…", "Trimite selecția → Pre-buffer GPU",
     ],
     sv: [
       "Av", "På", "Låg", "Medel", "Hög", "Extra hög", "Max", "Modell",
@@ -1283,6 +1307,8 @@
       "Enter skickar · {MOD}Enter köar · Shift+Enter ny rad",
       "Enter styr · {MOD}Enter köar · Esc stoppar",
       "Enter skickar för nästa steg · {MOD}Enter köar · Esc stoppar",
+      "Promptläge", "Full agent", "Kompakt agent (~140t)", "Direktchatt (0 verktyg)",
+      "Förbered pre-buffer-brygga", "SSD-blockrutnät…", "Skicka valda → GPU Pre-buffer",
     ],
     el: [
       "Ανενεργό", "Ενεργό", "Χαμηλό", "Μεσαίο", "Υψηλό", "Πολύ υψηλό", "Μέγιστο", "Μοντέλο",
@@ -1313,6 +1339,8 @@
       "Enter αποστέλλει · {MOD}Enter στην ουρά · Shift+Enter νέα γραμμή",
       "Enter κατευθύνει · {MOD}Enter στην ουρά · Esc σταματά",
       "Enter στέλνει για το επόμενο βήμα · {MOD}Enter στην ουρά · Esc σταματά",
+      "Λειτουργία prompt", "Πλήρης πράκτορας", "Συμπαγής πράκτορας (~140t)", "Άμεση συνομιλία (0 εργαλεία)",
+      "Προετοιμασία γέφυρας pre-buffer", "Πλέγμα μπλοκ SSD…", "Αποστολή επιλεγμένων → GPU Pre-buffer",
     ],
     ja: [
       "オフ", "オン", "低", "中", "高", "超高", "最大", "モデル",
@@ -1343,6 +1371,8 @@
       "Enter 送信 · {MOD}Enter キュー追加 · Shift+Enter 改行",
       "Enter 指示 · {MOD}Enter キュー追加 · Esc 停止",
       "Enter 次ステップへ送信 · {MOD}Enter キュー追加 · Esc 停止",
+      "プロンプトモード", "フルエージェント", "コンパクト (~140t)", "ダイレクトチャット (ツールなし)",
+      "プレバッファブリッジ実行", "SSD ブロックグリッド…", "選択ブロック → GPU プレバッファ",
     ],
     id: [
       "Mati", "Aktif", "Rendah", "Sedang", "Tinggi", "Sangat tinggi", "Maks", "Model",
@@ -1373,6 +1403,8 @@
       "Enter kirim · {MOD}Enter antre · Shift+Enter baris baru",
       "Enter arahkan · {MOD}Enter antre · Esc hentikan",
       "Enter kirim untuk langkah berikutnya · {MOD}Enter antre · Esc hentikan",
+      "Mode prompt", "Agen penuh", "Agen ringkas (~140t)", "Obrolan langsung (0 alat)",
+      "Siapkan jembatan pre-buffer", "Kisi blok SSD…", "Kirim pilihan → Pre-buffer GPU",
     ],
     hi: [
       "बंद", "चालू", "कम", "मध्यम", "उच्च", "अति उच्च", "अधिकतम", "मॉडल",
@@ -1403,6 +1435,8 @@
       "Enter भेजता है · {MOD}Enter कतार में · Shift+Enter नई पंक्ति",
       "Enter दिशा देता है · {MOD}Enter कतार में · Esc रोकता है",
       "Enter अगले चरण के लिए भेजता है · {MOD}Enter कतार में · Esc रोकता है",
+      "प्रॉम्प्ट मोड", "पूर्ण एजेंट", "कॉम्पैक्ट एजेंट (~140t)", "सीधी चैट (0 टूल)",
+      "प्री-बफ़र ब्रिज तैयार करें", "SSD ब्लॉक ग्रिड…", "चयनित → GPU प्री-बफ़र",
     ],
     ar: [
       "متوقف", "مفعّل", "منخفض", "متوسط", "مرتفع", "مرتفع جدًا", "أقصى", "النموذج",
@@ -1433,6 +1467,8 @@
       "Enter يرسل · {MOD}Enter يضيف للقائمة · Shift+Enter سطر جديد",
       "Enter يوجّه · {MOD}Enter يضيف للقائمة · Esc يوقف",
       "Enter يرسل للخطوة التالية · {MOD}Enter يضيف للقائمة · Esc يوقف",
+      "وضع الموجه", "وكيل كامل", "وكيل مضغوط (~140t)", "محادثة مباشرة (بلا أدوات)",
+      "تجهيز جسر التخزين المسبق", "شبكة كتل SSD…", "توجيه المحدد ← مخزن GPU المسبق",
     ],
   };
   for (const [langCode, values] of Object.entries(EXTRA_PACK_VALS)) {

@@ -422,6 +422,9 @@ class Workbench:
         if action == "context-breakdown":
             c, _ = self.context(data)
             return c.context()
+        if action == "ssd-bridge":
+            c, _ = self.context(data)
+            return c.ssd_bridge_overview()
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up
@@ -669,6 +672,20 @@ class Workbench:
             focus = str(data.get("focus") or "")
             keep_recent = int(data.get("keep_recent") or 6)
             return c.smart_cold_reload(focus_query=focus, keep_recent=keep_recent)
+        if action == "ssd-bridge-stage":
+            require(data.get("confirm") is True, "Confirm staging selected blocks into the GPU Pre-Buffer Bridge.")
+            focus = str(data.get("focus") or "")
+            pinned = data.get("pinned_blocks") if isinstance(data.get("pinned_blocks"), list) else []
+            budget = int(data.get("budget_tokens") or 0)
+            keep_recent = int(data.get("keep_recent") or 4)
+            return c.stage_prebuffer_bridge(
+                focus_query=focus, pinned_blocks=pinned, budget_tokens=budget, keep_recent=keep_recent
+            )
+        if action == "ssd-bridge-restore":
+            require(data.get("confirm") is True, "Confirm restoring archived SSD block into active context.")
+            block_id = int(data.get("block_id") or 0)
+            require(block_id >= 2, "Choose an archived block ID (>= 2) to restore.")
+            return c.restore_ssd_block(block_id)
         if action == "context-handoff":
             focus = str(data.get("focus") or "")
             return {"markdown": c.handoff_brief(focus=focus)}

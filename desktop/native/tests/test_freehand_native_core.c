@@ -360,6 +360,70 @@ static bool freehand_test_terminal_cleaner_and_offline_stack(void)
         && (select_report.selected_count == 3u) && (select_report.offloaded_count == 1u);
 }
 
+static bool freehand_test_ssd_kv_index_and_prebuffer_bridge(void)
+{
+    /* Simulated 9-block SSD key index mirroring user diagram [1..9] -> Bridge [1, 9] -> GPU. */
+    freehand_ssd_block_key_t blocks[9];
+    /* Deserialized key records read back from FHBI binary buffer. */
+    freehand_ssd_block_key_t loaded[9];
+    /* Binary FHBI buffer (24 + 9 * 80 = 744 bytes). */
+    uint8_t index_buf[1024];
+    /* Serialized byte count. */
+    size_t index_bytes = 0u;
+    /* Deserialized block count and sync generation. */
+    uint32_t loaded_count = 0u;
+    uint32_t loaded_gen = 0u;
+    /* Pre-Buffer stage mask and report. */
+    uint8_t stage_mask[9];
+    freehand_prebuffer_plan_report_t plan_report;
+    /* Block loop index. */
+    uint32_t idx = 0u;
+    /* Sample payload checksum check. */
+    const uint8_t sample_payload[4] = { 0x46u, 0x48u, 0x42u, 0x49u };
+    uint64_t sample_crc = freehand_abi_compute_payload_crc64(sample_payload, sizeof(sample_payload));
+
+    if (sample_crc == 0u) {
+        return false;
+    }
+    (void)freehand_zero_memory(blocks, sizeof(blocks), sizeof(blocks));
+    for (idx = 0u; idx < 9u; idx++) {
+        blocks[idx].block_id = idx + 1u;
+        blocks[idx].token_count = (idx == 0u || idx == 8u) ? 500u : 2000u;
+        blocks[idx].tier = (idx == 0u) ? (uint32_t)FREEHAND_CACHE_TIER_PINNED
+            : ((idx == 8u) ? (uint32_t)FREEHAND_CACHE_TIER_VOLATILE : (uint32_t)FREEHAND_CACHE_TIER_HISTORY);
+        blocks[idx].flags = (idx == 0u)
+            ? ((uint32_t)FREEHAND_SSD_FLAG_PINNED_BASE | (uint32_t)FREEHAND_SSD_FLAG_HOT_CLONED)
+            : (uint32_t)FREEHAND_SSD_FLAG_HOT_CLONED;
+        blocks[idx].content_hash_lo = (uint64_t)(idx + 100u);
+        blocks[idx].payload_offset_u64 = (uint64_t)(idx * 256u);
+        blocks[idx].payload_bytes_u32 = 128u;
+        blocks[idx].sync_generation_u32 = 7u;
+        blocks[idx].payload_crc64 = sample_crc;
+    }
+    if (freehand_abi_serialize_ssd_index(
+            blocks, 9u, 7u, sizeof(blocks[0]), index_buf, sizeof(index_buf), &index_bytes)
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if (freehand_abi_deserialize_ssd_index(
+            index_buf, index_bytes, loaded, 9u, sizeof(loaded[0]), &loaded_count, &loaded_gen)
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((loaded_count != 9u) || (loaded_gen != 7u)) {
+        return false;
+    }
+    /* On COLD with tight 1500-token bridge budget: stage ONLY Block #1 and Block #9! */
+    if (freehand_abi_plan_prebuffer_bridge(
+            loaded, 9u, sizeof(loaded[0]), 0u, 1500u, 1u, 0u,
+            stage_mask, 9u, &plan_report, sizeof(plan_report)) != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    return (stage_mask[0] == 1u) && (stage_mask[8] == 1u) && (stage_mask[1] == 0u) && (stage_mask[4] == 0u)
+        && (plan_report.staged_count == 2u) && (plan_report.archived_count == 7u)
+        && (plan_report.staged_tokens == 1000u) && (plan_report.saved_percent_tenths > 900u);
+}
+
 #if defined(_WIN32)
 static bool freehand_test_windows_pal_backend(void)
 {
@@ -461,6 +525,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_terminal_cleaner_and_offline_stack");
+
+    if (!freehand_test_ssd_kv_index_and_prebuffer_bridge()) {
+        freehand_write_test_line("FAIL: freehand_test_ssd_kv_index_and_prebuffer_bridge");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_ssd_kv_index_and_prebuffer_bridge");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {
