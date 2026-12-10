@@ -51,7 +51,8 @@ USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env",
                  "next_question", "send_reasoning",
                  "context_window", "max_output_tokens", "model_options", "service_tier",
                  "prompt_mode", "spider_preset", "effective_context_pct", "cache_ttl",
-                 "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence")
+                 "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence",
+                 "loop_guard", "auto_vctx_offload")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
                      "max_output_tokens", "model_options", "service_tier")

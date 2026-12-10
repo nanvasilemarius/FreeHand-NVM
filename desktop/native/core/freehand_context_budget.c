@@ -104,7 +104,8 @@ freehand_status_t freehand_compute_context_budget(
     if (status != FREEHAND_STATUS_OK) {
         return status;
     }
-    (void)freehand_add_u64_checked(input->tool_outputs_tokens, input->reasoning_tokens, &noise_tokens);
+    (void)freehand_add_u64_checked(input->tool_calls_tokens, input->tool_outputs_tokens, &noise_tokens);
+    (void)freehand_add_u64_checked(noise_tokens, input->reasoning_tokens, &noise_tokens);
     report_out->total_used_tokens = running_total;
     report_out->noise_ratio_tenths = freehand_compute_percent_tenths(noise_tokens, running_total);
     if ((input->effective_cap_percent >= 25u) && (input->effective_cap_percent <= 100u)) {

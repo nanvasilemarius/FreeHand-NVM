@@ -1156,7 +1156,7 @@ class Controller:
                 round(min(100.0, (used_tokens * 100.0) / float(effective_window_tokens)), 1)
                 if effective_window_tokens else 0.0
             )
-            noise_tokens = tool_outputs_tokens + reasoning_tokens
+            noise_tokens = tool_calls_tokens + tool_outputs_tokens + reasoning_tokens
             noise_ratio_pct = round(min(100.0, (noise_tokens * 100.0) / float(used_tokens)), 1) if used_tokens else 0.0
             if effective_used_percent >= 80.0 or (used_tokens >= 120_000 and noise_ratio_pct >= 50.0):
                 rot_risk_level = "high"
@@ -1262,6 +1262,7 @@ class Controller:
             "noise_ratio_pct": noise_ratio_pct,
             "rot_risk_level": rot_risk_level,
             "preserve_thinking": bool(self.agent.cfg.get("keep_reasoning_items", True)),
+            "auto_vctx_offload": bool(self.agent.cfg.get("auto_vctx_offload", False)),
             "cache_ttl": str(self.agent.cfg.get("cache_ttl") or "5m"),
             "prompt_mode": str(self.agent.cfg.get("prompt_mode") or "agentic_full"),
             "spider_preset": spider_preset,
@@ -1809,7 +1810,7 @@ class Controller:
             if value not in offered:
                 raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
                                    else f"The reasoning effort of {model} cannot be set.")
-        if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard"):
+        if key in ("progress_updates", "next_question", "keep_reasoning_items", "loop_guard", "auto_vctx_offload"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
         elif key == "cache_ttl":

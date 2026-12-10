@@ -658,11 +658,15 @@ def sync_virtual_pages(
 
     dat_bytes = vctx_data_path(session_dir).stat().st_size if vctx_data_path(session_dir).is_file() else 0
     total_links = sum(sum(1 for t in p["spider_target_id"] if t > 0) for p in wired_pages)
+    l3_ssd_pages = sum(1 for p in wired_pages if int(p.get("flags", 0)) & FLAG_PAGED_OUT)
+    l1_gpu_pages = len(wired_pages) - l3_ssd_pages
     return {
         "engine": wire_engine if wire_engine == codec_engine else codec_engine,
         "abi_version": native_core.native_abi_version(),
         "sync_epoch": next_epoch,
         "page_count": len(wired_pages),
+        "l1_gpu_pages": l1_gpu_pages,
+        "l3_ssd_pages": l3_ssd_pages,
         "new_pages_written": new_appends,
         "virtual_total_tokens": sum(int(p["token_count"]) for p in wired_pages),
         "spider_links": total_links,
@@ -787,6 +791,201 @@ def select_spider_bridge(
         "report": report,
         "staged_page_ids": [p["page_id"] for p in enriched_pages if p["staged"]],
         "pages": enriched_pages,
+    }
+
+
+def _estimate_bucket_tokens(prompt_text: str, items: list[dict[str, Any]]) -> dict[str, int]:
+    """Fast deterministic token-bucket estimator matching control.py for C99 Context Rot checks."""
+    sys_tok = max(1, (len(prompt_text) + 3) // 4) if prompt_text else 0
+    msg_tok = call_tok = out_tok = reas_tok = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        role = str(it.get("role") or "")
+        kind = str(it.get("type") or "")
+        if kind == "function_call_output" or role == "tool":
+            txt = str(it.get("output") if kind == "function_call_output" else it.get("content") or "")
+            out_tok += max(1, (len(txt) + 3) // 4)
+        elif kind == "function_call":
+            txt = str(it.get("arguments") or "")
+            call_tok += max(1, (len(txt) + 3) // 4)
+        elif kind == "reasoning":
+            txt = json.dumps(it.get("summary") or it.get("content") or "", ensure_ascii=False)
+            reas_tok += max(1, (len(txt) + 3) // 4)
+        else:
+            if it.get("reasoning_content") or it.get("reasoning"):
+                rtxt = str(it.get("reasoning_content") or it.get("reasoning") or "")
+                reas_tok += max(1, (len(rtxt) + 3) // 4)
+            if isinstance(it.get("tool_calls"), list):
+                for tc in it["tool_calls"]:
+                    if isinstance(tc, dict):
+                        args = str((tc.get("function") or {}).get("arguments") or "")
+                        call_tok += max(1, (len(args) + 3) // 4)
+            c = it.get("content")
+            if isinstance(c, list):
+                for blk in c:
+                    if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                        btxt = str(blk.get("content") or "")
+                        out_tok += max(1, (len(btxt) + 3) // 4)
+                    elif isinstance(blk, dict) and blk.get("type") == "tool_use":
+                        btxt = json.dumps(blk.get("input") or {}, ensure_ascii=False)
+                        call_tok += max(1, (len(btxt) + 3) // 4)
+                    elif isinstance(blk, dict) and blk.get("type") == "thinking":
+                        btxt = str(blk.get("thinking") or "")
+                        reas_tok += max(1, (len(btxt) + 3) // 4)
+                    else:
+                        btxt = json.dumps(blk, ensure_ascii=False)
+                        msg_tok += max(1, (len(btxt) + 3) // 4)
+            elif isinstance(c, str) and c:
+                msg_tok += max(1, (len(c) + 3) // 4)
+    return {
+        "system_tokens": sys_tok,
+        "messages_tokens": msg_tok,
+        "tool_calls_tokens": call_tok,
+        "tool_outputs_tokens": out_tok,
+        "reasoning_tokens": reas_tok,
+    }
+
+
+def auto_offload_if_needed(
+    session_dir: Path,
+    prompt_text: str,
+    items: list[dict[str, Any]],
+    *,
+    is_cold: bool,
+    model_name: str = "",
+    physical_window_tokens: int = 0,
+    effective_cap_pct: int = 100,
+    preset_override: str = "auto",
+    explicit_budget_tokens: int = 0,
+) -> dict[str, Any]:
+    """Opt-in cache-aware C99 L1 GPU -> L3 SSD offloading.
+
+    Never busts a HOT KV prefix cache while L1 has ample headroom. Automatically stages the
+    C99 Q15 Maximum-Reliability Spider Path and offloads older bulky tool outputs to L3 SSD when:
+      1) KV prefix cache is COLD and (noise_ratio >= 60% or effective_used >= 55%), OR
+      2) L1 effective usage reaches critical pressure (>= 75%), preventing 100% overflow/rot.
+    """
+    if len(items) < 8:
+        return {"triggered": False, "reason": "too_short"}
+    buckets = _estimate_bucket_tokens(prompt_text, items)
+    total_used = sum(buckets.values())
+    window = max(0, int(physical_window_tokens or 0))
+    cap = int(effective_cap_pct) if int(effective_cap_pct or 100) in (25, 40, 50, 100) else 100
+    native_rep = native_core.compute_context_budget_native(
+        system_tokens=buckets["system_tokens"],
+        messages_tokens=buckets["messages_tokens"],
+        tool_calls_tokens=buckets["tool_calls_tokens"],
+        tool_outputs_tokens=buckets["tool_outputs_tokens"],
+        reasoning_tokens=buckets["reasoning_tokens"],
+        window_tokens=window,
+        reserve_tokens=0,
+        effective_cap_percent=cap,
+    )
+    if native_rep is not None:
+        eff_used_pct = float(native_rep["effective_used_percent"])
+        noise_pct = float(native_rep["noise_ratio_pct"])
+        eff_window = int(native_rep["effective_window_tokens"])
+        budget_engine = "c99-native"
+    else:
+        eff_window = (window * cap) // 100 if window else 0
+        eff_used_pct = round(min(100.0, (total_used * 100.0) / float(eff_window)), 1) if eff_window else 0.0
+        noise_tok = buckets["tool_calls_tokens"] + buckets["tool_outputs_tokens"] + buckets["reasoning_tokens"]
+        noise_pct = round(min(100.0, (noise_tok * 100.0) / float(total_used)), 1) if total_used else 0.0
+        budget_engine = "python-fallback"
+
+    reason = ""
+    if eff_window > 0 and eff_used_pct >= 75.0:
+        reason = "l1_critical_pressure"
+    elif is_cold and (noise_pct >= 60.0 or (eff_window > 0 and eff_used_pct >= 55.0)):
+        reason = "cold_cache_high_noise" if noise_pct >= 60.0 else "cold_cache_window_load"
+    if not reason:
+        return {
+            "triggered": False,
+            "reason": "hot_cache_protected" if (not is_cold and noise_pct >= 60.0) else "healthy",
+            "noise_ratio_pct": noise_pct,
+            "effective_used_percent": eff_used_pct,
+            "engine": budget_engine,
+        }
+
+    vctx_msgs = [{"role": "system", "content": prompt_text}] + list(items)
+    sync_virtual_pages(
+        session_dir,
+        vctx_msgs,
+        model_name=model_name,
+        physical_window_tokens=window,
+        preset_override=preset_override,
+    )
+    target_budget = int(explicit_budget_tokens) if int(explicit_budget_tokens or 0) > 0 else (
+        max(2048, int(eff_window * 0.55)) if eff_window > 0 else max(2048, total_used // 2)
+    )
+    plan = select_spider_bridge(
+        session_dir,
+        query_text="",
+        model_name=model_name,
+        physical_window_tokens=window,
+        preset_override=preset_override,
+        l1_budget_tokens=target_budget,
+    )
+    staged_set = set(plan["staged_page_ids"])
+    tail_guard = max(0, len(items) - 4)
+    paged_out = 0
+    saved_chars = 0
+    for page in plan["pages"]:
+        page_id = int(page["page_id"])
+        item_idx = page_id - 2
+        if page_id < 2 or page_id in staged_set or item_idx < 0 or item_idx >= tail_guard:
+            continue
+        item = items[item_idx]
+        if not isinstance(item, dict):
+            continue
+        key_hex = str(page.get("content_hash") or "")[:8]
+        stub = (
+            f"[L3 SSD page #{page_id} paged out · {page['token_count']} tok · "
+            f"key={key_hex} · run `freehand vctx pagein {page_id}`]"
+        )
+        itype = item.get("type")
+        irole = item.get("role")
+        if itype == "function_call_output" and isinstance(item.get("output"), str):
+            out_s = item["output"]
+            if len(out_s) > 160 and "[L3 SSD page #" not in out_s:
+                saved_chars += max(0, len(out_s) - len(stub))
+                item["output"] = stub
+                paged_out += 1
+        elif irole == "tool" and isinstance(item.get("content"), str):
+            out_s = item["content"]
+            if len(out_s) > 160 and "[L3 SSD page #" not in out_s:
+                saved_chars += max(0, len(out_s) - len(stub))
+                item["content"] = stub
+                paged_out += 1
+        elif isinstance(item.get("content"), list):
+            changed = False
+            for blk in item["content"]:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    btxt = blk.get("content")
+                    if isinstance(btxt, str) and len(btxt) > 160 and "[L3 SSD page #" not in btxt:
+                        saved_chars += max(0, len(btxt) - len(stub))
+                        blk["content"] = stub
+                        changed = True
+            if changed:
+                paged_out += 1
+    post_sync = sync_virtual_pages(
+        session_dir,
+        [{"role": "system", "content": prompt_text}] + list(items),
+        model_name=model_name,
+        physical_window_tokens=window,
+        preset_override=preset_override,
+    ) if paged_out else None
+    return {
+        "triggered": paged_out > 0,
+        "reason": reason,
+        "paged_out_items": paged_out,
+        "saved_chars": saved_chars,
+        "noise_ratio_pct": noise_pct,
+        "effective_used_percent": eff_used_pct,
+        "l1_gpu_pages": post_sync["l1_gpu_pages"] if post_sync else len(items) + 1,
+        "l3_ssd_pages": post_sync["l3_ssd_pages"] if post_sync else 0,
+        "engine": plan.get("engine", budget_engine),
     }
 
 

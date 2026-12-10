@@ -214,7 +214,8 @@ ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_e
             "stream_max_retries", "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction",
             "context_window", "max_output_tokens", "model_options", "service_tier",
             "prompt_mode", "spider_preset", "effective_context_pct", "cache_ttl",
-            "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence", "loop_guard"}
+            "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence", "loop_guard",
+            "auto_vctx_offload"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -501,6 +502,7 @@ class Workbench:
                     "noise_ratio_pct": float(budget["noise_ratio_pct"]) if budget is not None else 0.0,
                     "rot_risk_level": str(budget["rot_risk_level"]) if budget is not None else "clean",
                     "preserve_thinking": bool(cfg.get("keep_reasoning_items", True)),
+                    "auto_vctx_offload": bool(cfg.get("auto_vctx_offload", False)),
                     "cache_ttl": str(cfg.get("cache_ttl") or "5m"),
                     "prompt_mode": prompt_mode,
                     "spider_preset": _vctx_presets.normalize_spider_preset(cfg.get("spider_preset")),
@@ -798,8 +800,8 @@ class Workbench:
                         "effective_context_pct must be 25, 40, 50, or 100.")
             elif key == "cache_ttl":
                 require(value in ("5m", "1h"), "cache_ttl must be '5m' or '1h'.")
-            elif key == "keep_reasoning_items":
-                require(type(value) is bool, "keep_reasoning_items must be true or false.")
+            elif key in ("keep_reasoning_items", "auto_vctx_offload"):
+                require(type(value) is bool, f"{key} must be true or false.")
             else:
                 raise WorkbenchError("Unsupported context default setting.")
             session.save_setting(key, value)

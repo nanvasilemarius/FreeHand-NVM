@@ -3817,6 +3817,15 @@
       thinkBox.addEventListener("change", () => guard(() => updateConfig("keep_reasoning_items", thinkBox.checked, true))());
       thinkLabel.append(thinkBox);
 
+      const autoOffloadLabel = el("label", "ctx-pop-toggle");
+      autoOffloadLabel.title = "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.";
+      autoOffloadLabel.append(el("span", "ctx-pop-key ctx-has-tip", "Auto-offload L1 → L3 SSD"));
+      const autoOffloadBox = el("input");
+      autoOffloadBox.type = "checkbox";
+      autoOffloadBox.checked = Boolean(bd.auto_vctx_offload);
+      autoOffloadBox.addEventListener("change", () => guard(() => updateConfig("auto_vctx_offload", autoOffloadBox.checked, true))());
+      autoOffloadLabel.append(autoOffloadBox);
+
       const focusInput = el("input", "ctx-pop-focus");
       focusInput.type = "text";
       focusInput.placeholder = "Focus keywords for Smart Cold Reload (optional)…";
@@ -3857,7 +3866,7 @@
         popover.replaceChildren(
           head, meter, bar, grid, capRow, modeRow, spiderRow,
           el("div", "ctx-pop-sep"),
-          ttlRow, thinkLabel,
+          ttlRow, thinkLabel, autoOffloadLabel,
           el("div", "ctx-pop-sep"),
           preNote, openCtx,
         );
@@ -3866,7 +3875,7 @@
       popover.replaceChildren(
         head, meter, bar, grid, capRow, modeRow, spiderRow,
         el("div", "ctx-pop-sep"),
-        cacheHead, cacheGrid, ttlRow, thinkLabel,
+        cacheHead, cacheGrid, ttlRow, thinkLabel, autoOffloadLabel,
         el("div", "ctx-pop-sep"),
         focusInput, actions,
       );

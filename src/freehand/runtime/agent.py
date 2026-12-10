@@ -243,6 +243,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "unbounded_connection_retries": True,
     "stream_idle_timeout_ms": 300000,
     "loop_guard": True,
+    "auto_vctx_offload": False,
     "_doc": {
         "model": "logical model name sent to the API (the proxy at api_base maps it to deployments)",
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
@@ -284,6 +285,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "unbounded_connection_retries": "keep waiting for failed remote connections until cancelled",
         "stream_idle_timeout_ms": "milliseconds without response data before reconnecting (default 300000)",
         "loop_guard": "C99 ABI v4 streaming repetition-loop circuit-breaker (default true)",
+        "auto_vctx_offload": "opt-in automatic C99 L1->L3 SSD offload when cache is COLD with >=60% noise or L1 >=75%",
         "accounts": "gateway prefix -> one account behind it, e.g. {\"gw-\": \"team-a\"}: gw-gpt-6-astra is "
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",
     },
@@ -1283,6 +1285,33 @@ class Agent:
         ttl_s = _cache_stack.ttl_seconds_for(self.cfg.get("cache_ttl"))
         last_ts = self.meta.get("last_cache_ts")
         is_cold = not (matched_frames > 0 and last_ts and (t1 - float(last_ts)) < ttl_s)
+        if (self.cfg.get("auto_vctx_offload") and not self._compacting
+                and self._summary_request is None and len(self.items) >= 8):
+            try:
+                off = _vctx_spider.auto_offload_if_needed(
+                    self.state_dir.parent,
+                    self.prompt,
+                    self.items,
+                    is_cold=is_cold,
+                    model_name=str(self.cfg.get("model") or ""),
+                    physical_window_tokens=int(self.cfg.get("context_window") or 0),
+                    effective_cap_pct=int(self.cfg.get("effective_context_pct") or 100),
+                    preset_override=str(self.cfg.get("spider_preset") or "auto"),
+                    explicit_budget_tokens=int(self.cfg.get("prebuffer_budget_tokens") or 0),
+                )
+                if off.get("triggered"):
+                    self.save_transcript()
+                    stack = _cache_stack.FlatCacheStack.build(self.prompt, self.tools, self.items)
+                    matched_frames, _ = stack.longest_prefix_match(prev_hashes)
+                    self.log_event(
+                        "INFO", "vctx",
+                        f"Auto-offloaded {off['paged_out_items']} bulky tool output(s) to L3 SSD ({off['reason']})",
+                        paged_out=off["paged_out_items"], saved_chars=off["saved_chars"],
+                        noise_pct=off["noise_ratio_pct"], eff_used_pct=off["effective_used_percent"],
+                        l1_pages=off["l1_gpu_pages"], l3_pages=off["l3_ssd_pages"], engine=off["engine"],
+                    )
+            except OSError as exc:
+                self.log_event("WARN", "vctx", f"Auto L1->L3 offload skipped: {exc}")
         slot_store = None
         if self.cfg.get("kv_slot_persistence") and self.cfg.get("api_base"):
             slot_store = _cache_stack.LlamaCppKvSlotStore(str(self.cfg["api_base"]))
@@ -1344,8 +1373,8 @@ class Agent:
             )
             self.log_event(
                 "DEBUG", "vctx", "Synced 3-layer virtual context",
-                pages=v_sync.get("page_count"), l1_pages=v_sync.get("l1_pages"),
-                l3_pages=v_sync.get("l3_pages"), engine=_native_core.engine_name(),
+                pages=v_sync.get("page_count"), l1_pages=v_sync.get("l1_gpu_pages"),
+                l3_pages=v_sync.get("l3_ssd_pages"), engine=_native_core.engine_name(),
             )
             health = _native_core.vctx_health_status_native()
             if health and not health.get("bss_canaries_ok", True):

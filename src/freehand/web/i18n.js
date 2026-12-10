@@ -2265,6 +2265,87 @@
   for (const [lc, entries] of Object.entries(LIVE_LOGS_I18N)) {
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
+  const VCTX_AUTO_I18N = {
+    zh: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "基于有效窗口负载与工具/推理噪声比的上下文退化健康指标。",
+      "Auto-offload L1 → L3 SSD": "自动卸载 L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "当缓存为 COLD 且噪声 >=60% 或 L1 达到 >=75% 时，自动将冗长的旧 bash 输出分页卸载到 L3 SSD。",
+    },
+    de: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Context-Rot-Gesundheitsindikator basierend auf effektiver Fensterauslastung und Tool-/Reasoning-Rauschanteil.",
+      "Auto-offload L1 → L3 SSD": "Auto-Auslagerung L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Lagert große ältere Bash-Ausgaben automatisch auf L3-SSD aus, wenn der Cache KALT mit >=60% Rauschen ist oder L1 >=75% erreicht.",
+    },
+    fr: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indicateur de dégradation du contexte basé sur la charge effective et le taux de bruit outils/raisonnement.",
+      "Auto-offload L1 → L3 SSD": "Déchargement auto L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Décharge automatiquement les anciennes sorties bash volumineuses sur le SSD L3 lorsque le cache est FROID (>=60% bruit) ou L1 >=75%.",
+    },
+    es: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indicador de salud de degradación del contexto según la carga efectiva y la proporción de ruido de herramientas/razonamiento.",
+      "Auto-offload L1 → L3 SSD": "Descarga auto L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Pagina automáticamente salidas bash antiguas y grandes al SSD L3 cuando la caché está FRÍA con >=60% de ruido o L1 >=75%.",
+    },
+    it: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indicatore di degrado del contesto basato sul carico effettivo della finestra e sul rapporto di rumore strumenti/ragionamento.",
+      "Auto-offload L1 → L3 SSD": "Scarico auto L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Sposta automaticamente gli output bash vecchi e voluminosi su SSD L3 quando la cache è FREDDA (>=60% rumore) o L1 >=75%.",
+    },
+    pt: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indicador de degradação do contexto com base na carga efetiva da janela e na proporção de ruído de ferramentas/raciocínio.",
+      "Auto-offload L1 → L3 SSD": "Descarga auto L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Move automaticamente saídas bash antigas e grandes para SSD L3 quando a cache está FRIA (>=60% ruído) ou L1 >=75%.",
+    },
+    nl: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Context-Rot-gezondheidsindicator op basis van effectieve vensterbelasting en tool-/redeneerruisverhouding.",
+      "Auto-offload L1 → L3 SSD": "Auto-uitlagering L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Schrijft grote oudere bash-uitvoer automatisch naar L3 SSD wanneer de cache KOUD is (>=60% ruis) of L1 >=75% bereikt.",
+    },
+    pl: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Wskaźnik degradacji kontekstu na podstawie efektywnego obciążenia okna i udziału szumu narzędzi/rozumowania.",
+      "Auto-offload L1 → L3 SSD": "Auto-zrzut L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Automatycznie stronicuje duże starsze wyniki bash na L3 SSD, gdy pamięć podręczna jest ZIMNA (>=60% szumu) lub L1 osiąga >=75%.",
+    },
+    ro: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indicator de degradare a contextului bazat pe încărcarea efectivă a ferestrei și proporția de zgomot din unelte/raționament.",
+      "Auto-offload L1 → L3 SSD": "Descărcare automată L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Mută automat ieșirile bash vechi și voluminoase pe SSD L3 când cache-ul este RECE (>=60% zgomot) sau L1 atinge >=75%.",
+    },
+    el: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Δείκτης υγείας φθοράς πλαισίου βάσει ενεργού φορτίου παραθύρου και αναλογίας θορύβου εργαλείων/συλλογισμού.",
+      "Auto-offload L1 → L3 SSD": "Αυτόματη μεταφορά L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Μεταφέρει αυτόματα μεγάλες παλαιότερες εξόδους bash σε L3 SSD όταν η cache είναι ΚΡΥΑ (>=60% θόρυβος) ή το L1 φτάσει >=75%.",
+    },
+    sv: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Hälsoindikator för kontextförsämring baserad på effektiv fönsterbelastning och verktygs-/resonemangsbrus.",
+      "Auto-offload L1 → L3 SSD": "Auto-avlastning L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Avlastar stora äldre bash-utdata automatiskt till L3 SSD när cachen är KALL (>=60% brus) eller L1 når >=75%.",
+    },
+    ja: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "実効ウィンドウ負荷とツール/推論ノイズ比率に基づくコンテキスト劣化の健全性指標。",
+      "Auto-offload L1 → L3 SSD": "自動オフロード L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "キャッシュが COLD（ノイズ >=60%）または L1 が >=75% に達した際、古い大容量 bash 出力を L3 SSD に自動退避します。",
+    },
+    id: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "Indikator kesehatan degradasi konteks berdasarkan beban jendela efektif dan rasio derau alat/penalaran.",
+      "Auto-offload L1 → L3 SSD": "Offload otomatis L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "Secara otomatis memindahkan output bash lama yang besar ke SSD L3 saat cache DINGIN (>=60% derau) atau L1 mencapai >=75%.",
+    },
+    hi: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "प्रभावी विंडो लोड और टूल/तर्क शोर अनुपात पर आधारित संदर्भ क्षरण स्वास्थ्य संकेतक।",
+      "Auto-offload L1 → L3 SSD": "ऑटो-ऑफलोड L1 → L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "जब कैश COLD (>=60% शोर) हो या L1 >=75% तक पहुँचे, तो बड़े पुराने bash आउटपुट को स्वचालित रूप से L3 SSD में भेजता है।",
+    },
+    ar: {
+      "Context Rot health indicator based on effective window load and tool/reasoning noise ratio.": "مؤشر صحة تدهور السياق بناءً على الحمل الفعلي للنافذة ونسبة ضوضاء الأدوات والتفكير.",
+      "Auto-offload L1 → L3 SSD": "تفريغ تلقائي L1 ← L3 SSD",
+      "Automatically page out bulky older bash outputs to L3 SSD when cache is COLD with >=60% noise or L1 reaches >=75%.": "ينقل تلقائياً مخرجات bash القديمة الكبيرة إلى SSD L3 عندما يكون التخزين المؤقت بارداً (>=60% ضوضاء) أو يصل L1 إلى >=75%.",
+    },
+  };
+  Object.assign(zh, VCTX_AUTO_I18N.zh);
+  for (const [lc, entries] of Object.entries(VCTX_AUTO_I18N)) {
+    if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
+  }
   function translateFor(text, lang) {
     if (!text || lang === "en") return null;
     const trimmed = String(text).trim();

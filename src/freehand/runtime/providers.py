@@ -1121,6 +1121,54 @@ class Chat:
         return [{**m, "content": [image(b) for b in m["content"]]} if isinstance(m.get("content"), list) else m
                 for m in items]
 
+    @staticmethod
+    def _sanitize_tool_calls(tool_calls: Any, agent: Any = None) -> list[dict[str, Any]]:
+        """Ensure every historical tool_call.function.arguments is valid JSON on the wire.
+
+        llama.cpp / Unsloth Jinja templates call nlohmann::json::parse() on all prior assistant
+        tool calls; a single truncated/corrupt historical argument string otherwise triggers HTTP 500
+        on every subsequent turn. The editable transcript.json is left untouched.
+        """
+        if not isinstance(tool_calls, list):
+            return []
+        out: list[dict[str, Any]] = []
+        sanitized_count = 0
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function")
+            if not isinstance(fn, dict):
+                out.append(tc)
+                continue
+            raw_args = fn.get("arguments")
+            fixed_args: str | None = None
+            if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
+                fixed_args = "{}"
+            elif isinstance(raw_args, dict):
+                fixed_args = json.dumps(raw_args, ensure_ascii=False)
+            elif isinstance(raw_args, str):
+                try:
+                    parsed = json.loads(raw_args)
+                    if not isinstance(parsed, dict):
+                        fixed_args = json.dumps({"_raw_arguments": parsed}, ensure_ascii=False)
+                except ValueError:
+                    fixed_args = json.dumps({"_malformed_arguments": raw_args[:500]}, ensure_ascii=False)
+                    sanitized_count += 1
+            else:
+                fixed_args = json.dumps({"_malformed_arguments": str(raw_args)[:500]}, ensure_ascii=False)
+                sanitized_count += 1
+            if fixed_args is not None:
+                out.append({**tc, "function": {**fn, "arguments": fixed_args}})
+            else:
+                out.append(tc)
+        if sanitized_count and agent is not None:
+            _log_agent(
+                agent, "WARN", "stream",
+                f"Sanitized {sanitized_count} malformed historical tool_call argument(s) on wire",
+                sanitized_tool_calls=sanitized_count,
+            )
+        return out
+
     def body(self, agent: Any) -> dict[str, Any]:
         cfg = agent.cfg
         host, raw, slug = _chat_target(cfg.get("api_base"), cfg.get("model"))
@@ -1140,8 +1188,11 @@ class Chat:
                     m["content"] = ""       # several OpenAI-compatible gateways reject null assistant content
                 if send_reasoning and fill_empty and m.get("tool_calls") and "reasoning_content" not in m:
                     m["reasoning_content"] = str(m.get("reasoning") or "")
-                if mistral and m.get("tool_calls"):
-                    m["tool_calls"] = [{**tc, "id": _mistral_id(tc.get("id"), id_map)} for tc in m["tool_calls"]]
+                if m.get("tool_calls"):
+                    tcs = self._sanitize_tool_calls(m["tool_calls"], agent)
+                    if mistral:
+                        tcs = [{**tc, "id": _mistral_id(tc.get("id"), id_map)} for tc in tcs]
+                    m["tool_calls"] = tcs
                 messages.append(m)
             elif role == "tool" and mistral:
                 messages.append({**it, "tool_call_id": _mistral_id(it.get("tool_call_id"), id_map)})

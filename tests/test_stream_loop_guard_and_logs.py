@@ -189,3 +189,76 @@ def test_chat_read_stream_emits_live_tool_args_and_aborts_on_loop(tmp_path: Path
     warnings = [d for k, d in seen if k == "response.stream_guard.warning"]
     assert len(warnings) >= 1
     assert warnings[-1]["verdict"] == "abort_loop"
+
+
+def test_chat_body_sanitizes_malformed_historical_tool_call_arguments(tmp_path: Path):
+    """Prevent llama-server / Unsloth HTTP 500 when an earlier turn emitted truncated JSON args."""
+    ag = runtime_agent.Agent(tmp_path / "sess_json")
+    ag.cfg["model"] = "Nanbeige/Nanbeige4.3-3B-GGUF"
+    ag.cfg["api_base"] = "http://127.0.0.1:8888/v1"
+    ag.prompt = "You are a coding agent."
+    broken_args = '{"command": "cd /tmp && python3 -c \\"print(1)'  # truncated, missing closing quote & brace
+    ag.items = [
+        {"role": "user", "content": "write app"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_0", "type": "function", "function": {"name": "bash", "arguments": broken_args}},
+                {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_0", "content": "invalid json"},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+    body = providers.Chat().body(ag)
+    wire_tcs = body["messages"][2]["tool_calls"]
+    parsed_0 = json.loads(wire_tcs[0]["function"]["arguments"])
+    assert "_malformed_arguments" in parsed_0
+    assert wire_tcs[1]["function"]["arguments"] == '{"command": "ls"}'
+    # Editable transcript remains untouched.
+    assert ag.items[1]["tool_calls"][0]["function"]["arguments"] == broken_args
+
+
+def test_auto_vctx_offload_respects_hot_cache_and_offloads_on_cold_or_pressure(tmp_path: Path):
+    """Opt-in C99 auto-offload preserves HOT cache under 75% and offloads bulky outputs on COLD/pressure."""
+    from freehand.runtime import vctx_spider
+
+    sess_dir = tmp_path / "sess_auto"
+    sess_dir.mkdir(parents=True)
+    items: list[dict[str, Any]] = [{"role": "user", "content": "Build matrix GUI"}]
+    for i in range(10):
+        items.append({
+            "role": "assistant",
+            "content": f"Attempt {i}",
+            "tool_calls": [{"id": f"c_{i}", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}],
+        })
+        items.append({
+            "role": "tool",
+            "tool_call_id": f"c_{i}",
+            "content": f"Traceback attempt {i}:\n" + ("File line_error_output_xyz " * 60),
+        })
+
+    # 1) HOT cache with plenty of L1 room (< 75%) -> protected, does NOT bust HOT prefix
+    hot_res = vctx_spider.auto_offload_if_needed(
+        sess_dir, "System prompt", items,
+        is_cold=False, model_name="Nanbeige-3B", physical_window_tokens=64000,
+    )
+    assert hot_res["triggered"] is False
+    assert hot_res["noise_ratio_pct"] >= 60.0
+
+    # 2) COLD cache with >= 60% noise -> automatically offloads bulky older outputs to L3 SSD
+    cold_res = vctx_spider.auto_offload_if_needed(
+        sess_dir, "System prompt", items,
+        is_cold=True, model_name="Nanbeige-3B", physical_window_tokens=64000,
+    )
+    assert cold_res["triggered"] is True
+    assert cold_res["paged_out_items"] >= 1
+    assert cold_res["saved_chars"] > 1000
+    assert cold_res["l3_ssd_pages"] >= 1
+    # Recent tail (last 4 items) and all tool_calls JSON must remain intact
+    assert "[L3 SSD page #" not in items[-1]["content"]
+    for it in items:
+        if it.get("tool_calls"):
+            json.loads(it["tool_calls"][0]["function"]["arguments"])
+
