@@ -1763,6 +1763,9 @@ function showEvent(ev) {
         window.dispatchEvent(new CustomEvent("freehand-event-log", { detail: ev.record }));
       }
       break;
+    case "resource_guard":
+      if (!view.replaying) handleResourceGuard(ev);
+      break;
     case "text":
       if (!view.text) {
         endGroup();
@@ -2020,6 +2023,18 @@ function clearStreamStrip() {
   streamStripState.warning = null;
   const host = $("stream-strip");
   if (host) { host.hidden = true; host.replaceChildren(); }
+}
+
+function handleResourceGuard(ev) {
+  const tr = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
+  const verdict = String(ev.verdict || "ok");
+  const detail = `RAM ${ev.ram_pct ?? 0}% · VRAM ${ev.vram_pct ?? 0}%`;
+  if (verdict === "critical_stop") {
+    toast(`🛑 ${tr("CRITICAL resource force stop")} (>=${ev.critical_pct || 95}%): ${detail}`, null, "err");
+    notice(`${tr("CRITICAL resource force stop")}: ${ev.message || detail}`);
+  } else if (verdict === "warn") {
+    toast(`⚠ ${tr("Resource guard warning")} (>=${ev.warn_pct || 85}%): ${detail}`);
+  }
 }
 
 // A turn ended in session *id*: while the person is elsewhere the Dock (or taskbar) says so, and with notifications

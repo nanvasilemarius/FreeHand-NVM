@@ -30,6 +30,7 @@ set(FREEHAND_CORE_SOURCES
     core/freehand_vctx_pager.c
     core/freehand_stream_loop_guard.c
     core/freehand_log_sanitizer.c
+    core/freehand_resource_guard.c
     core/freehand_native_abi.c
 )
 

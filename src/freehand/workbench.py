@@ -215,7 +215,8 @@ ADVANCED = {"provider", "model", "api_base", "api_key_env", "auth", "reasoning_e
             "context_window", "max_output_tokens", "model_options", "service_tier",
             "prompt_mode", "spider_preset", "effective_context_pct", "cache_ttl",
             "prebuffer_budget_tokens", "keep_reasoning_items", "kv_slot_persistence", "loop_guard",
-            "auto_vctx_offload"}
+            "auto_vctx_offload", "resource_guard", "resource_warn_pct", "resource_critical_pct",
+            "subprocess_max_ram_mb"}
 
 
 def validate_advanced(values: dict) -> None:
@@ -580,6 +581,22 @@ class Workbench:
             c, _ = self.context(data)
             fmt = str(data.get("format") or "jsonl").strip().lower()
             return c.export_logs(fmt=fmt)
+        if action == "resource-status":
+            from freehand.runtime import resource_guard as _rg
+            ram_u, ram_t = _rg.probe_system_memory()
+            vram_u, vram_t = _rg.probe_gpu_vram(min_interval_s=0.5)
+            rep = _rg.evaluate_resource_guard(
+                ram_used_bytes=ram_u, ram_total_bytes=ram_t,
+                vram_used_bytes=vram_u, vram_total_bytes=vram_t,
+            )
+            trace: list[dict] = []
+            if data.get("session"):
+                try:
+                    c, _ = self.context(data)
+                    trace = _rg.read_resource_trace(c.agent.log_dir, limit=60)
+                except WorkbenchError:
+                    trace = []
+            return {"status": rep, "trace": trace}
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up

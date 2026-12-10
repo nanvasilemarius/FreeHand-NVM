@@ -2346,6 +2346,27 @@
   for (const [lc, entries] of Object.entries(VCTX_AUTO_I18N)) {
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
+  const RESOURCE_GUARD_I18N = {
+    zh: { "Resource guard warning": "系统资源警戒警告", "CRITICAL resource force stop": "严重资源超限强制停止" },
+    de: { "Resource guard warning": "Ressourcenschutz-Warnung", "CRITICAL resource force stop": "KRITISCHER Ressourcen-Zwangsstopp" },
+    fr: { "Resource guard warning": "Alerte de limite de ressources", "CRITICAL resource force stop": "ARRÊT FORCÉ CRITIQUE des ressources" },
+    es: { "Resource guard warning": "Advertencia de límite de recursos", "CRITICAL resource force stop": "DETENCIÓN FORZADA CRÍTICA de recursos" },
+    it: { "Resource guard warning": "Avviso soglia risorse", "CRITICAL resource force stop": "ARRESTO FORZATO CRITICO risorse" },
+    pt: { "Resource guard warning": "Aviso de limite de recursos", "CRITICAL resource force stop": "PARAGEM FORÇADA CRÍTICA de recursos" },
+    nl: { "Resource guard warning": "Waarschuwing bronnenlimiet", "CRITICAL resource force stop": "KRITIEKE gedwongen stop bronnen" },
+    pl: { "Resource guard warning": "Ostrzeżenie limitu zasobów", "CRITICAL resource force stop": "KRYTYCZNE wymuszone zatrzymanie zasobów" },
+    ro: { "Resource guard warning": "Avertisment limită resurse", "CRITICAL resource force stop": "OPRIRE FORȚATĂ CRITICĂ resurse" },
+    el: { "Resource guard warning": "Προειδοποίηση ορίου πόρων", "CRITICAL resource force stop": "ΚΡΙΣΙΜΗ αναγκαστική διακοπή πόρων" },
+    sv: { "Resource guard warning": "Varning för resursgräns", "CRITICAL resource force stop": "KRITISKT tvångsstopp av resurser" },
+    ja: { "Resource guard warning": "リソース境界警告", "CRITICAL resource force stop": "重大なリソース上限による強制停止" },
+    id: { "Resource guard warning": "Peringatan batas sumber daya", "CRITICAL resource force stop": "PENGHENTIAN PAKSA KRITIS sumber daya" },
+    hi: { "Resource guard warning": "संसाधन सीमा चेतावनी", "CRITICAL resource force stop": "गंभीर संसाधन बलपूर्वक रोक" },
+    ar: { "Resource guard warning": "تحذير حد الموارد", "CRITICAL resource force stop": "إيقاف قسري حرج للموارد" },
+  };
+  Object.assign(zh, RESOURCE_GUARD_I18N.zh);
+  for (const [lc, entries] of Object.entries(RESOURCE_GUARD_I18N)) {
+    if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
+  }
   function translateFor(text, lang) {
     if (!text || lang === "en") return null;
     const trimmed = String(text).trim();

@@ -470,6 +470,8 @@ class Controller:
                 self.emit({"type": "block_end"})
         elif kind == "event_log" and isinstance(data.get("record"), dict):
             self.emit({"type": "event_log", "record": data["record"]})
+        elif kind == "resource_guard":
+            self.emit({"type": "resource_guard", **data})
         elif kind == "tool_start":
             self._turn_tools += 1
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})

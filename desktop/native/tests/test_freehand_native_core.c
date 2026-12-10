@@ -671,7 +671,7 @@ static bool freehand_test_stream_loop_guard_and_log_sanitizer(void)
     size_t clean_len = 0u;
     uint32_t redactions = 0u;
 
-    if (freehand_abi_version() != 4u) {
+    if (freehand_abi_version() < 4u) {
         return false;
     }
     /* Non-repeating synthetic code buffer (LCG, non-periodic over 1024 bytes) must return OK. */
@@ -737,6 +737,61 @@ static bool freehand_test_stream_loop_guard_and_log_sanitizer(void)
         }
     }
     return true;
+}
+
+static bool freehand_test_resource_guard_boundaries(void)
+{
+    freehand_resource_sample_t sample;
+    freehand_resource_report_t report;
+
+    if (freehand_abi_version() < 5u) {
+        return false;
+    }
+    freehand_abi_reset_resource_guard();
+    (void)freehand_zero_memory(&sample, sizeof(sample), sizeof(sample));
+    sample.struct_size = (uint32_t)sizeof(sample);
+    sample.warn_threshold_tenths = 850u;
+    sample.critical_threshold_tenths = 950u;
+    sample.ram_total_bytes = 16000000000ULL;
+    sample.vram_total_bytes = 8000000000ULL;
+
+    /* 1) Normal load (50% RAM, 60% VRAM) -> OK. */
+    sample.ram_used_bytes = 8000000000ULL;
+    sample.vram_used_bytes = 4800000000ULL;
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.verdict != (uint32_t)FREEHAND_RES_OK)
+            || (report.bss_canaries_ok != 1u)) {
+        return false;
+    }
+
+    /* 2) 85.0% RAM boundary -> WARN with RAM_WARN flag. */
+    sample.ram_used_bytes = 13600000000ULL;
+    sample.vram_used_bytes = 4000000000ULL;
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.verdict != (uint32_t)FREEHAND_RES_WARN)
+            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_RAM_WARN) == 0u)
+            || (report.ram_used_tenths != 850u)) {
+        return false;
+    }
+
+    /* 3) 95.0% VRAM boundary -> CRITICAL FORCE STOP with VRAM_CRITICAL flag. */
+    sample.ram_used_bytes = 8000000000ULL;
+    sample.vram_used_bytes = 7600000000ULL;
+    report.struct_size = (uint32_t)sizeof(report);
+    if ((freehand_abi_evaluate_resource_guard(&sample, sizeof(sample), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.verdict != (uint32_t)FREEHAND_RES_CRITICAL_STOP)
+            || ((report.trigger_flags & (uint32_t)FREEHAND_RES_FLAG_VRAM_CRITICAL) == 0u)
+            || (report.consecutive_critical_ticks != 1u)
+            || (report.total_samples != 3u)
+            || (report.total_warnings != 2u)) {
+        return false;
+    }
+    return freehand_resource_guard_canaries_healthy();
 }
 
 #if defined(_WIN32)
@@ -870,6 +925,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_stream_loop_guard_and_log_sanitizer");
+
+    if (!freehand_test_resource_guard_boundaries()) {
+        freehand_write_test_line("FAIL: freehand_test_resource_guard_boundaries");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_resource_guard_boundaries");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

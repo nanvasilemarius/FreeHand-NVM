@@ -29,6 +29,7 @@
 #include "freehand_log_sanitizer.h"
 #include "freehand_memory_guard.h"
 #include "freehand_offline_stack.h"
+#include "freehand_resource_guard.h"
 #include "freehand_ssd_bridge.h"
 #include "freehand_stream_loop_guard.h"
 #include "freehand_terminal_cleaner.h"
@@ -54,7 +55,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 4u
+    FREEHAND_NATIVE_ABI_VERSION = 5u
 };
 
 typedef struct freehand_abi_context_input {
@@ -365,5 +366,14 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_sanitize_log_message(
     size_t *clean_length_out,
     uint32_t *redactions_out
 );
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_evaluate_resource_guard(
+    const freehand_resource_sample_t *sample,
+    size_t sample_struct_size,
+    freehand_resource_report_t *report_out,
+    size_t report_struct_size
+);
+
+FREEHAND_ABI_EXPORT void freehand_abi_reset_resource_guard(void);
 
 #endif /* FREEHAND_NATIVE_ABI_H */

@@ -3359,7 +3359,7 @@
       subSel.title = tr("Filter by subsystem", "按子系统过滤");
       for (const [val, lbl] of [
         ["", tr("All subsystems", "全部子系统")], ["stream", "stream"], ["tool", "tool"],
-        ["guard", "guard"], ["vctx", "vctx"], ["c99", "c99"], ["harness", "harness"],
+        ["guard", "guard"], ["resource", "resource"], ["vctx", "vctx"], ["c99", "c99"], ["harness", "harness"],
       ]) {
         const opt = el("option", "", lbl);
         opt.value = val;

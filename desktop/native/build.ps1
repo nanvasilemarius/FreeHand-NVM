@@ -50,6 +50,7 @@ $CoreSources = @(
     (Join-Path $NativeDir "core\freehand_vctx_pager.c"),
     (Join-Path $NativeDir "core\freehand_stream_loop_guard.c"),
     (Join-Path $NativeDir "core\freehand_log_sanitizer.c"),
+    (Join-Path $NativeDir "core\freehand_resource_guard.c"),
     (Join-Path $NativeDir "core\freehand_native_abi.c")
 )
 $SharedSources = $CoreSources + @(

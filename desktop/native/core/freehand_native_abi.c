@@ -583,7 +583,9 @@ uint32_t freehand_abi_vctx_health_status(
     }
     *max_pages_out = (uint32_t)FREEHAND_VCTX_MAX_PAGES;
     *record_bytes_out = (uint32_t)FREEHAND_VCTX_RECORD_BYTES;
-    *bss_canaries_ok_out = freehand_vctx_path_scratchpad_healthy() ? 1u : 0u;
+    *bss_canaries_ok_out = (freehand_vctx_path_scratchpad_healthy()
+        && freehand_stream_guard_canaries_healthy()
+        && freehand_resource_guard_canaries_healthy()) ? 1u : 0u;
     *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
     return (uint32_t)FREEHAND_VCTX_OK;
 }
@@ -617,4 +619,24 @@ uint32_t freehand_abi_sanitize_log_message(
     return (uint32_t)freehand_sanitize_log_message(
         raw_input, raw_length, clean_out, clean_capacity, clean_length_out, redactions_out
     );
+}
+
+uint32_t freehand_abi_evaluate_resource_guard(
+    const freehand_resource_sample_t *sample,
+    size_t sample_struct_size,
+    freehand_resource_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    if ((sample == NULL) || (report_out == NULL)
+            || (sample_struct_size != sizeof(freehand_resource_sample_t))
+            || (report_struct_size != sizeof(freehand_resource_report_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_evaluate_resource_guard(sample, report_out);
+}
+
+void freehand_abi_reset_resource_guard(void)
+{
+    freehand_reset_resource_guard();
 }

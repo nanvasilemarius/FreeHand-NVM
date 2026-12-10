@@ -55,6 +55,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import cache_stack as _cache_stack
     from . import event_log as _event_log
     from . import native_core as _native_core
+    from . import resource_guard as _resource_guard
     from . import ssd_bridge as _ssd_bridge
     from . import vctx_spider as _vctx_spider
     from . import providers as _providers
@@ -68,6 +69,7 @@ except ImportError:                    # run as a script (container mode): its o
     import cache_stack as _cache_stack  # noqa: E402
     import event_log as _event_log  # noqa: E402
     import native_core as _native_core  # noqa: E402
+    import resource_guard as _resource_guard  # noqa: E402
     import ssd_bridge as _ssd_bridge  # noqa: E402
     import vctx_spider as _vctx_spider  # noqa: E402
     import providers as _providers  # noqa: E402
@@ -244,6 +246,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "stream_idle_timeout_ms": 300000,
     "loop_guard": True,
     "auto_vctx_offload": False,
+    "resource_guard": True,
+    "resource_warn_pct": 85,
+    "resource_critical_pct": 95,
+    "subprocess_max_ram_mb": 0,
     "_doc": {
         "model": "logical model name sent to the API (the proxy at api_base maps it to deployments)",
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
@@ -286,6 +292,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stream_idle_timeout_ms": "milliseconds without response data before reconnecting (default 300000)",
         "loop_guard": "C99 ABI v4 streaming repetition-loop circuit-breaker (default true)",
         "auto_vctx_offload": "opt-in automatic C99 L1->L3 SSD offload when cache is COLD with >=60% noise or L1 >=75%",
+        "resource_guard": "C99 ABI v5 real-time RAM/VRAM watchdog (85% WARN, 95% CRITICAL FORCE STOP) + Windows Job limits",
+        "resource_warn_pct": "resource warning threshold percent (default 85)",
+        "resource_critical_pct": "resource critical force-stop threshold percent (default 95)",
+        "subprocess_max_ram_mb": "optional Windows Job Object RAM ceiling per bash subprocess in MB (0 = 50% host RAM)",
         "accounts": "gateway prefix -> one account behind it, e.g. {\"gw-\": \"team-a\"}: gw-gpt-6-astra is "
                     "requested as gw/gpt-6-astra@team-a (LiteLLM deployment names); null = the gateway picks",
     },
@@ -835,6 +845,7 @@ class Agent:
         for d in (self.log_dir, self.state_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.events = _event_log.EventLogger(self.log_dir)
+        self._resource_stop_reason: str | None = None
         self.cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
         self.prompt: str = ""
         self.items: list[dict[str, Any]] = []
@@ -914,6 +925,11 @@ class Agent:
     def reset_cancel(self) -> None:
         with self._cancel_lock:
             self._cancel.clear()
+        self._resource_stop_reason = None
+
+    def _force_stop_resource(self, reason: str) -> None:
+        self._resource_stop_reason = reason
+        self.cancel()
 
     def _set_abort(self, fn: Callable[[], None] | None) -> None:
         with self._cancel_lock:
@@ -1285,6 +1301,15 @@ class Agent:
         ttl_s = _cache_stack.ttl_seconds_for(self.cfg.get("cache_ttl"))
         last_ts = self.meta.get("last_cache_ts")
         is_cold = not (matched_frames > 0 and last_ts and (t1 - float(last_ts)) < ttl_s)
+        if not is_cold and self.cfg.get("api_base"):
+            server_cold = _resource_guard.probe_local_server_cache_cold(str(self.cfg.get("api_base") or ""))
+            if server_cold is True:
+                is_cold = True
+                self.meta["last_cache_ts"] = 0
+                self.log_event(
+                    "INFO", "resource",
+                    "Local server KV cache reset/reloaded; switching session cache state to COLD",
+                )
         if (self.cfg.get("auto_vctx_offload") and not self._compacting
                 and self._summary_request is None and len(self.items) >= 8):
             try:
@@ -1767,8 +1792,17 @@ class Agent:
             if cancelled:
                 _kill_process_tree(p)
             killed = False
+            job_ram_mb = int(self.cfg.get("subprocess_max_ram_mb") or 0)
+            if os.name == "nt" and self.cfg.get("resource_guard", True) and job_ram_mb <= 0:
+                _, host_ram = _resource_guard.probe_system_memory()
+                if host_ram > 0:
+                    job_ram_mb = max(1024, int((host_ram // (1024 * 1024)) // 2))
+            job_guard = (_resource_guard.WindowsJobGuard(p.pid, max_ram_mb=job_ram_mb)
+                         if (os.name == "nt" and self.cfg.get("resource_guard", True))
+                         else contextlib.nullcontext())
             try:
-                rc = p.wait(timeout=timeout)
+                with job_guard:
+                    rc = p.wait(timeout=timeout)
             except KeyboardInterrupt:          # the person interrupted: the command's own session never sees Ctrl-C
                 _kill_process_tree(p)
                 p.wait()
@@ -1937,6 +1971,32 @@ class Agent:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
         condition is reached."""
+        watchdog: _resource_guard.ResourceWatchdog | None = None
+        if self.cfg.get("resource_guard", True):
+            watchdog = _resource_guard.ResourceWatchdog(
+                self.log_dir,
+                on_log=self.log_event,
+                on_event=lambda rep: self.observe("resource_guard", **rep),
+                on_force_stop=self._force_stop_resource,
+                warn_pct=float(self.cfg.get("resource_warn_pct") or _resource_guard.WARN_DEFAULT_PCT),
+                critical_pct=float(self.cfg.get("resource_critical_pct") or _resource_guard.CRITICAL_DEFAULT_PCT),
+                interval_s=1.0,
+            )
+            watchdog.start()
+        try:
+            return self._run_turn_body(interactive=interactive)
+        except Cancelled:
+            if self._resource_stop_reason:
+                reason = self._resource_stop_reason
+                self.interrupted()
+                self._resource_stop_reason = None
+                return "error", reason
+            raise
+        finally:
+            if watchdog is not None:
+                watchdog.stop()
+
+    def _run_turn_body(self, interactive: bool = False) -> tuple[str, str]:
         # Keep session-wide turn numbers while giving each run its own loop budget.
         start_turn = self.meta["turn"]
         empty_replies = 0

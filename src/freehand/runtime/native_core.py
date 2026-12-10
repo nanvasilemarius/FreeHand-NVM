@@ -50,6 +50,7 @@ MINIMUM_ABI_VERSION = 1
 EXPECTED_ABI_V2_VERSION = 2
 EXPECTED_ABI_V3_VERSION = 3
 EXPECTED_ABI_V4_VERSION = 4
+EXPECTED_ABI_V5_VERSION = 5
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
@@ -237,6 +238,34 @@ class _AbiStreamLoopReport(ctypes.Structure):
         ("bss_canaries_ok", ctypes.c_uint32),
         ("usage_percent_tenths", ctypes.c_uint32),
         ("total_streamed_bytes", ctypes.c_uint64),
+    ]
+
+
+class _AbiResourceSample(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("warn_threshold_tenths", ctypes.c_uint32),
+        ("critical_threshold_tenths", ctypes.c_uint32),
+        ("cpu_percent_tenths", ctypes.c_uint32),
+        ("ram_used_bytes", ctypes.c_uint64),
+        ("ram_total_bytes", ctypes.c_uint64),
+        ("vram_used_bytes", ctypes.c_uint64),
+        ("vram_total_bytes", ctypes.c_uint64),
+    ]
+
+
+class _AbiResourceReport(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("verdict", ctypes.c_uint32),
+        ("trigger_flags", ctypes.c_uint32),
+        ("ram_used_tenths", ctypes.c_uint32),
+        ("vram_used_tenths", ctypes.c_uint32),
+        ("peak_pressure_tenths", ctypes.c_uint32),
+        ("bss_canaries_ok", ctypes.c_uint32),
+        ("consecutive_critical_ticks", ctypes.c_uint32),
+        ("total_samples", ctypes.c_uint64),
+        ("total_warnings", ctypes.c_uint64),
     ]
 
 
@@ -490,9 +519,22 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_sanitize_log_message.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_evaluate_resource_guard"):
+        library.freehand_abi_evaluate_resource_guard.argtypes = [
+            ctypes.POINTER(_AbiResourceSample),
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiResourceReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_evaluate_resource_guard.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_reset_resource_guard"):
+        library.freehand_abi_reset_resource_guard.argtypes = []
+        library.freehand_abi_reset_resource_guard.restype = None
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1..v4 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v5 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -500,7 +542,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V4_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V5_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -1323,3 +1365,57 @@ def sanitize_log_message_native(raw_text: str, max_bytes: int = 2048) -> tuple[s
     if status != 0:
         return None
     return out_buf.raw[: clean_len.value].decode("utf-8", "replace"), int(redactions.value)
+
+
+def evaluate_resource_guard_native(
+    *,
+    ram_used_bytes: int,
+    ram_total_bytes: int,
+    vram_used_bytes: int = 0,
+    vram_total_bytes: int = 0,
+    cpu_percent: float = 0.0,
+    warn_pct: float = 85.0,
+    critical_pct: float = 95.0,
+) -> dict[str, Any] | None:
+    """Invoke C99 ABI v5 canary-fenced 85% WARN / 95% CRITICAL FORCE-STOP resource guard."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 5:
+        return None
+    sample = _AbiResourceSample(
+        struct_size=ctypes.sizeof(_AbiResourceSample),
+        warn_threshold_tenths=max(0, int(round(float(warn_pct) * 10.0))),
+        critical_threshold_tenths=max(0, int(round(float(critical_pct) * 10.0))),
+        cpu_percent_tenths=max(0, min(1000, int(round(float(cpu_percent) * 10.0)))),
+        ram_used_bytes=max(0, int(ram_used_bytes)),
+        ram_total_bytes=max(0, int(ram_total_bytes)),
+        vram_used_bytes=max(0, int(vram_used_bytes)),
+        vram_total_bytes=max(0, int(vram_total_bytes)),
+    )
+    report = _AbiResourceReport(struct_size=ctypes.sizeof(_AbiResourceReport))
+    status = _NATIVE_LIBRARY.freehand_abi_evaluate_resource_guard(
+        ctypes.byref(sample),
+        ctypes.sizeof(sample),
+        ctypes.byref(report),
+        ctypes.sizeof(report),
+    )
+    if status != 0 and int(report.bss_canaries_ok) != 0:
+        return None
+    verdict_names = {0: "ok", 1: "warn", 2: "critical_stop"}
+    return {
+        "verdict_code": int(report.verdict),
+        "verdict": verdict_names.get(int(report.verdict), "critical_stop"),
+        "trigger_flags": int(report.trigger_flags),
+        "ram_pct": round(int(report.ram_used_tenths) / 10.0, 1),
+        "vram_pct": round(int(report.vram_used_tenths) / 10.0, 1),
+        "peak_pct": round(int(report.peak_pressure_tenths) / 10.0, 1),
+        "bss_canaries_ok": bool(report.bss_canaries_ok),
+        "consecutive_critical_ticks": int(report.consecutive_critical_ticks),
+        "total_samples": int(report.total_samples),
+        "total_warnings": int(report.total_warnings),
+        "engine": "c99-native",
+    }
+
+
+def reset_resource_guard_native() -> None:
+    """Reset C99 ABI v5 resource-guard BSS counters and re-stamp dual canaries."""
+    if _NATIVE_LIBRARY is not None and _NATIVE_ABI_VERSION >= 5:
+        _NATIVE_LIBRARY.freehand_abi_reset_resource_guard()
