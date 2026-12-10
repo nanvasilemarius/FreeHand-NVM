@@ -2257,11 +2257,34 @@ function renderMarkdown(node, text) {
       const nextTailNodes = [];
       if (tail) {
         const tailFrag = adoptMarkdownFragment(tail);
-        const { oldCodes, scrolls } = preserveSliceState(tailNodes, tailFrag);
-        for (const old of tailNodes) old.remove();
-        nextTailNodes.push(...tailFrag.childNodes);
-        node.insertBefore(tailFrag, anchor);
-        oldCodes.forEach((b, idx) => { const pre = b.querySelector("pre"); if (pre) pre.scrollLeft = scrolls[idx]; });
+        const firstOld = tailNodes.length === 1 ? tailNodes[0] : null;
+        const firstNew = tailFrag.childNodes.length === 1 ? tailFrag.firstChild : null;
+        if (firstOld && firstNew && firstOld.nodeType === 1 && firstNew.nodeType === 1
+            && firstOld.tagName === firstNew.tagName && firstOld.className === firstNew.className) {
+          if (firstOld.classList.contains("code")) {
+            const oldPre = firstOld.querySelector("pre");
+            const oldCode = oldPre?.querySelector("code");
+            const newCode = firstNew.querySelector("pre > code");
+            const oldLang = firstOld.querySelector(".code-lang")?.textContent;
+            const newLang = firstNew.querySelector(".code-lang")?.textContent;
+            if (oldCode && newCode && oldLang === newLang) {
+              const prevLeft = oldPre.scrollLeft;
+              oldCode.innerHTML = newCode.innerHTML;
+              oldPre.scrollLeft = prevLeft;
+              nextTailNodes.push(firstOld);
+            }
+          } else {
+            firstOld.innerHTML = firstNew.innerHTML;
+            nextTailNodes.push(firstOld);
+          }
+        }
+        if (!nextTailNodes.length) {
+          const { oldCodes, scrolls } = preserveSliceState(tailNodes, tailFrag);
+          for (const old of tailNodes) old.remove();
+          nextTailNodes.push(...tailFrag.childNodes);
+          node.insertBefore(tailFrag, anchor);
+          oldCodes.forEach((b, idx) => { const pre = b.querySelector("pre"); if (pre) pre.scrollLeft = scrolls[idx]; });
+        }
       } else {
         for (const old of tailNodes) old.remove();
       }

@@ -2441,14 +2441,24 @@
       }
     }
   }
-  const observer = new MutationObserver(() => {
-    if (!scheduled) { scheduled = true; requestAnimationFrame(update); }
+  let hasTranslated = false;
+  const observer = new MutationObserver((records) => {
+    if (scheduled) return;
+    if (language === "en" && !hasTranslated) return;
+    const relevant = records.some((r) => {
+      const elNode = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      return !elNode?.closest?.("#log .say, #log .think, #log .step, pre, code");
+    });
+    if (!relevant) return;
+    scheduled = true;
+    requestAnimationFrame(update);
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   window.freehandLocales = LOCALE_LIST;
   window.freehandTranslate = (text) => translateFor(text, language) || text;
   window.freehandLanguage = (value) => {
     language = LOCALE_TAGS[value] ? value : "en";
+    if (language !== "en") hasTranslated = true;
     document.documentElement.lang = LOCALE_TAGS[language] || "en";
     document.documentElement.dir = RTL_LOCALES.has(language) ? "rtl" : "ltr";
     update();
