@@ -57,8 +57,17 @@ static void freehand_write_test_line(const char *message_text)
         }
     }
 #else
-    (void)write(STDOUT_FILENO, message_text, length);
-    (void)write(STDOUT_FILENO, "\n", 1u);
+    {
+        /* Bytes written to POSIX standard output. */
+        ssize_t written_message = write(STDOUT_FILENO, message_text, length);
+        /* Bytes written for trailing newline. */
+        ssize_t written_newline = 0;
+
+        if (written_message >= 0) {
+            written_newline = write(STDOUT_FILENO, "\n", 1u);
+        }
+        (void)written_newline;
+    }
 #endif
 }
 
