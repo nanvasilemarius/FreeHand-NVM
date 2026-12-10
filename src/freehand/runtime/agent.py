@@ -54,6 +54,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
     from . import cache_stack as _cache_stack
     from . import ssd_bridge as _ssd_bridge
+    from . import vctx_spider as _vctx_spider
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
@@ -64,6 +65,7 @@ except ImportError:                    # run as a script (container mode): its o
     import auth as _auth  # noqa: E402
     import cache_stack as _cache_stack  # noqa: E402
     import ssd_bridge as _ssd_bridge  # noqa: E402
+    import vctx_spider as _vctx_spider  # noqa: E402
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
@@ -218,6 +220,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "cache_ttl": "5m",
     "effective_context_pct": 100,
     "prompt_mode": "agentic_full",
+    "spider_preset": "auto",
     "prebuffer_budget_tokens": 0,
     "kv_slot_persistence": False,
     "image_max_bytes": 4000000,
@@ -1291,6 +1294,14 @@ class Agent:
             offline_entries = _cache_stack.build_offline_stack_entries(stack, self.prompt, self.items)
             _cache_stack.save_offline_stack(self.state_dir / "cache_stack.bin", offline_entries)
             _ssd_bridge.sync_session_blocks(self.state_dir, self.prompt, self.tools, self.items)
+            vctx_msgs = [{"role": "system", "content": self.prompt}] + list(self.items)
+            _vctx_spider.sync_virtual_pages(
+                self.state_dir.parent,
+                vctx_msgs,
+                model_name=str(self.cfg.get("model") or ""),
+                physical_window_tokens=int(self.cfg.get("context_window") or 0),
+                preset_override=str(self.cfg.get("spider_preset") or "auto"),
+            )
         except OSError:
             pass
         if slot_store is not None and stack.top_hash and slot_store.is_loopback:

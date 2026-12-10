@@ -36,6 +36,9 @@ SEMGREP_RULES = NATIVE_ROOT / "tools" / "freehand_c99_rules.yml"
 
 WIN_C_SOURCES = [
     CORE_DIR / "freehand_safe_memory.c",
+    CORE_DIR / "freehand_checked_math.c",
+    CORE_DIR / "freehand_wire_codec.c",
+    CORE_DIR / "freehand_memory_guard.c",
     CORE_DIR / "freehand_bridge_protocol.c",
     CORE_DIR / "freehand_context_budget.c",
     CORE_DIR / "freehand_usage_guard.c",
@@ -43,6 +46,11 @@ WIN_C_SOURCES = [
     CORE_DIR / "freehand_terminal_cleaner.c",
     CORE_DIR / "freehand_offline_stack.c",
     CORE_DIR / "freehand_ssd_bridge.c",
+    CORE_DIR / "freehand_vctx_bloom.c",
+    CORE_DIR / "freehand_vctx_index_codec.c",
+    CORE_DIR / "freehand_vctx_spider_graph.c",
+    CORE_DIR / "freehand_vctx_reliable_path.c",
+    CORE_DIR / "freehand_vctx_pager.c",
     CORE_DIR / "freehand_native_abi.c",
     WIN_DIR / "freehand_windows_encoding.c",
     WIN_DIR / "freehand_windows_server.c",
@@ -53,6 +61,9 @@ WIN_C_SOURCES = [
 
 CORE_ONLY_SOURCES = [
     CORE_DIR / "freehand_safe_memory.c",
+    CORE_DIR / "freehand_checked_math.c",
+    CORE_DIR / "freehand_wire_codec.c",
+    CORE_DIR / "freehand_memory_guard.c",
     CORE_DIR / "freehand_bridge_protocol.c",
     CORE_DIR / "freehand_context_budget.c",
     CORE_DIR / "freehand_usage_guard.c",
@@ -60,6 +71,11 @@ CORE_ONLY_SOURCES = [
     CORE_DIR / "freehand_terminal_cleaner.c",
     CORE_DIR / "freehand_offline_stack.c",
     CORE_DIR / "freehand_ssd_bridge.c",
+    CORE_DIR / "freehand_vctx_bloom.c",
+    CORE_DIR / "freehand_vctx_index_codec.c",
+    CORE_DIR / "freehand_vctx_spider_graph.c",
+    CORE_DIR / "freehand_vctx_reliable_path.c",
+    CORE_DIR / "freehand_vctx_pager.c",
     CORE_DIR / "freehand_native_abi.c",
 ]
 

@@ -423,7 +423,7 @@ class Workbench:
             c, _ = self.context(data)
             return c.context()
         if action == "context-preview":
-            from freehand.runtime import agent as _agent_mod, native_core as _native_core
+            from freehand.runtime import agent as _agent_mod, native_core as _native_core, vctx_presets as _vctx_presets
             settings = session.read_settings()
             cfg = {**_agent_mod.DEFAULT_CONFIG, **settings}
             if isinstance(data.get("model"), str) and data["model"].strip():
@@ -501,12 +501,33 @@ class Workbench:
                     "preserve_thinking": bool(cfg.get("keep_reasoning_items", True)),
                     "cache_ttl": str(cfg.get("cache_ttl") or "5m"),
                     "prompt_mode": prompt_mode,
+                    "spider_preset": _vctx_presets.normalize_spider_preset(cfg.get("spider_preset")),
                     "prebuffer_budget_tokens": int(cfg.get("prebuffer_budget_tokens") or 0),
                     "core_engine": _native_core.engine_name(),
                     "core_abi_version": _native_core.native_abi_version(),
                     "offline_stack_bytes": 0,
                     "ssd_bridge": {"block_count": 0, "index_bytes": 0, "data_bytes": 0,
                                    "staged_count": 0, "archived_count": 0, "blocks": []},
+                    "vctx": {
+                        "page_count": 0,
+                        "virtual_tokens": 0,
+                        "l1_gpu_pages": 0,
+                        "l3_ssd_pages": 0,
+                        "spider_links": 0,
+                        "sync_epoch": 0,
+                        "index_bytes": 0,
+                        "data_bytes": 0,
+                        **{
+                            k: v for k, v in _vctx_presets.resolve_spider_preset(
+                                str(cfg.get("model") or ""),
+                                preset_override=cfg.get("spider_preset"),
+                                physical_window_tokens=int(window) if window else 0,
+                                explicit_l1_budget=int(cfg.get("prebuffer_budget_tokens") or 0),
+                            ).items()
+                            if k in ("effective_preset", "hardware_tier", "l1_budget_tokens", "min_reliability_pct", "max_hops")
+                        },
+                        "spider_preset": _vctx_presets.normalize_spider_preset(cfg.get("spider_preset")),
+                    },
                     "item_count": 0,
                     "stack_depth": 1,
                     "cached_tokens": 0,
@@ -520,6 +541,12 @@ class Workbench:
         if action == "ssd-bridge":
             c, _ = self.context(data)
             return c.ssd_bridge_overview()
+        if action == "vctx-spider":
+            c, _ = self.context(data)
+            query = str(data.get("query") or "")
+            preset = str(data.get("preset") or "") or None
+            budget = int(data.get("budget_tokens") or 0)
+            return c.vctx_spider_overview(query=query, preset_override=preset, budget_tokens=budget)
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up
@@ -730,6 +757,9 @@ class Workbench:
             if key == "prompt_mode":
                 require(value in ("agentic_full", "compact_agent", "direct_chat"),
                         "prompt_mode must be 'agentic_full', 'compact_agent', or 'direct_chat'.")
+            elif key == "spider_preset":
+                require(value in ("auto", "strict", "balanced", "deep"),
+                        "spider_preset must be 'auto', 'strict', 'balanced', or 'deep'.")
             elif key == "effective_context_pct":
                 require(type(value) is int and value in (25, 40, 50, 100),
                         "effective_context_pct must be 25, 40, 50, or 100.")
@@ -798,6 +828,20 @@ class Workbench:
             block_id = int(data.get("block_id") or 0)
             require(block_id >= 2, "Choose an archived block ID (>= 2) to restore.")
             return c.restore_ssd_block(block_id)
+        if action == "vctx-spider-stage":
+            require(data.get("confirm") is True, "Confirm staging the Maximum-Reliability Spider Path into L1.")
+            focus = str(data.get("focus") or "")
+            pinned = data.get("pinned_pages") if isinstance(data.get("pinned_pages"), list) else []
+            budget = int(data.get("budget_tokens") or 0)
+            preset = str(data.get("preset") or "") or None
+            return c.stage_spider_bridge(
+                focus_query=focus, pinned_pages=pinned, budget_tokens=budget, preset_override=preset
+            )
+        if action == "vctx-pagein":
+            require(data.get("confirm") is True, "Confirm paging in virtual page verbatim from L3 SSD.")
+            page_id = int(data.get("page_id") or 0)
+            require(page_id >= 2, "Choose a virtual page ID (>= 2) to page in.")
+            return c.page_in_virtual_page(page_id)
         if action == "context-handoff":
             focus = str(data.get("focus") or "")
             return {"markdown": c.handoff_brief(focus=focus)}

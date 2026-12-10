@@ -46,7 +46,7 @@ def test_abi_v2_loaded_and_crc64_parity() -> None:
     actual_crc = ssd_bridge.compute_payload_crc64(sample)
     assert actual_crc == py_crc
     if sys.platform == "win32":
-        assert native_core.native_abi_version() == 2
+        assert native_core.native_abi_version() >= 2
         assert native_core.compute_payload_crc64_native(sample) == py_crc
 
 

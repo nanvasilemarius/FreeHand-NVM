@@ -1188,6 +1188,47 @@ class Controller:
             except OSError:
                 ssd_entries, ssd_gen = [], 0
         ssd_summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", ssd_entries, ssd_gen)
+        from freehand.runtime import vctx_presets as _vctx_presets, vctx_spider as _vctx_spider
+        spider_preset = _vctx_presets.normalize_spider_preset(self.agent.cfg.get("spider_preset"))
+        vctx_preset_info = _vctx_presets.resolve_spider_preset(
+            model_name,
+            preset_override=spider_preset,
+            physical_window_tokens=int(window) if window else 0,
+            explicit_l1_budget=int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
+        )
+        vctx_pages, vctx_epoch, _vctx_eng = _vctx_spider.load_virtual_pages(self.dir)
+        if not vctx_pages and self.agent.items:
+            try:
+                vctx_sync = _vctx_spider.sync_virtual_pages(
+                    self.dir,
+                    [{"role": "system", "content": prompt_text}] + list(self.agent.items),
+                    model_name=model_name,
+                    physical_window_tokens=int(window) if window else 0,
+                    preset_override=spider_preset,
+                )
+                vctx_pages = vctx_sync["pages"]
+                vctx_epoch = int(vctx_sync["sync_epoch"])
+            except OSError:
+                vctx_pages = []
+        vctx_idx_file = self.dir / ".state" / "vctx_pages.idx"
+        vctx_dat_file = self.dir / ".state" / "vctx_pages.dat"
+        vctx_l1_count = sum(1 for p in vctx_pages if (int(p.get("flags", 0)) & _vctx_spider.FLAG_L1_GPU) != 0)
+        vctx_summary = {
+            "page_count": len(vctx_pages),
+            "virtual_tokens": sum(int(p.get("token_count", 0)) for p in vctx_pages),
+            "l1_gpu_pages": vctx_l1_count,
+            "l3_ssd_pages": max(0, len(vctx_pages) - vctx_l1_count),
+            "spider_links": sum(sum(1 for t in (p.get("spider_target_id") or []) if int(t) > 0) for p in vctx_pages),
+            "sync_epoch": vctx_epoch,
+            "index_bytes": vctx_idx_file.stat().st_size if vctx_idx_file.is_file() else 0,
+            "data_bytes": vctx_dat_file.stat().st_size if vctx_dat_file.is_file() else 0,
+            "spider_preset": spider_preset,
+            "effective_preset": vctx_preset_info["effective_preset"],
+            "hardware_tier": vctx_preset_info["hardware_tier"],
+            "l1_budget_tokens": int(vctx_preset_info["l1_budget_tokens"]),
+            "min_reliability_pct": float(vctx_preset_info["min_reliability_pct"]),
+            "max_hops": int(vctx_preset_info["max_hops"]),
+        }
         breakdown = {
             "system_tokens": system_tokens,
             "messages_tokens": messages_tokens,
@@ -1208,11 +1249,13 @@ class Controller:
             "preserve_thinking": bool(self.agent.cfg.get("keep_reasoning_items", True)),
             "cache_ttl": str(self.agent.cfg.get("cache_ttl") or "5m"),
             "prompt_mode": str(self.agent.cfg.get("prompt_mode") or "agentic_full"),
+            "spider_preset": spider_preset,
             "prebuffer_budget_tokens": int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
             "core_engine": _native_core.engine_name(),
             "core_abi_version": _native_core.native_abi_version(),
             "offline_stack_bytes": offline_stack_bytes,
             "ssd_bridge": ssd_summary,
+            "vctx": vctx_summary,
             "item_count": len(rows),
             "stack_depth": len(stack.frames),
             "prefix_hash": stack.top_hash[:16],
@@ -1508,6 +1551,158 @@ class Controller:
         _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
         return {"restored_block_id": target_id, "bridge": self.ssd_bridge_overview(), "context": self.context()}
 
+    def vctx_spider_overview(
+        self,
+        query: str = "",
+        preset_override: str | None = None,
+        budget_tokens: int = 0,
+    ) -> dict[str, Any]:
+        """Sync and return the 3-Layer Virtual Context & Maximum-Reliability Spider Bridge overview."""
+        from freehand.runtime import vctx_spider as _vctx_spider
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        model_name = str(self.agent.cfg.get("model") or "")
+        window = session.resolve_context_window(self.agent.cfg)
+        preset = str(preset_override or self.agent.cfg.get("spider_preset") or "auto")
+        vctx_msgs = [{"role": "system", "content": prompt_text}] + list(self.agent.items)
+        _vctx_spider.sync_virtual_pages(
+            self.dir,
+            vctx_msgs,
+            model_name=model_name,
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=preset,
+        )
+        effective_budget = int(budget_tokens) if int(budget_tokens) > 0 else int(
+            self.agent.cfg.get("prebuffer_budget_tokens") or 0
+        )
+        plan = _vctx_spider.select_spider_bridge(
+            self.dir,
+            query_text=str(query or ""),
+            model_name=model_name,
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=preset,
+            l1_budget_tokens=effective_budget,
+        )
+        previews = ["System prompt & tool schema"] + [item_summary(it)["preview"] for it in self.agent.items]
+        for page in plan["pages"]:
+            pos = int(page["page_id"]) - 1
+            page["preview"] = previews[pos] if 0 <= pos < len(previews) else ""
+        return plan
+
+    def stage_spider_bridge(
+        self,
+        focus_query: str = "",
+        pinned_pages: list[int] | None = None,
+        budget_tokens: int = 0,
+        preset_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Human-triggered L3 NVMe/SSD -> L2 C99 Reliable Spider Path -> L1 GPU Window staging."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before staging the Spider Bridge.")
+        from freehand.runtime import vctx_spider as _vctx_spider
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        model_name = str(self.agent.cfg.get("model") or "")
+        window = session.resolve_context_window(self.agent.cfg)
+        preset = str(preset_override or self.agent.cfg.get("spider_preset") or "auto")
+        pinned_set = {int(p) for p in (pinned_pages or []) if isinstance(p, int) or str(p).isdigit()}
+        vctx_msgs = [{"role": "system", "content": prompt_text}] + list(self.agent.items)
+        _vctx_spider.sync_virtual_pages(
+            self.dir,
+            vctx_msgs,
+            model_name=model_name,
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=preset,
+            user_pinned_pages=pinned_set,
+        )
+        effective_budget = int(budget_tokens) if int(budget_tokens) > 0 else int(
+            self.agent.cfg.get("prebuffer_budget_tokens") or 0
+        )
+        plan = _vctx_spider.select_spider_bridge(
+            self.dir,
+            query_text=str(focus_query or ""),
+            model_name=model_name,
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=preset,
+            l1_budget_tokens=effective_budget,
+            pinned_page_ids=pinned_set,
+        )
+        staged_set = set(plan["staged_page_ids"])
+        paged_out_items = 0
+        saved_chars = 0
+        for idx, page in enumerate(plan["pages"]):
+            page_id = int(page["page_id"])
+            if page_id < 2 or page_id in staged_set or (page_id - 2) >= len(self.agent.items):
+                continue
+            item = self.agent.items[page_id - 2]
+            if not isinstance(item, dict):
+                continue
+            key_hex = str(page.get("content_hash") or "")[:8]
+            stub = (
+                f"[L3 SSD page #{page_id} paged out · {page['token_count']} tok · "
+                f"key={key_hex} · run `freehand vctx pagein {page_id}`]"
+            )
+            item_type = item.get("type")
+            item_role = item.get("role")
+            if item_type == "function_call_output" and isinstance(item.get("output"), str):
+                out = item["output"]
+                if len(out) > 160 and "[L3 SSD page #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["output"] = stub
+                    paged_out_items += 1
+            elif item_role == "tool" and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > 160 and "[L3 SSD page #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    paged_out_items += 1
+            elif item_role in ("user", "assistant") and isinstance(item.get("content"), str):
+                out = item["content"]
+                if len(out) > 280 and "[L3 SSD page #" not in out:
+                    saved_chars += max(0, len(out) - len(stub))
+                    item["content"] = stub
+                    paged_out_items += 1
+            elif isinstance(item.get("content"), list):
+                changed = False
+                for block in item["content"]:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        text = block.get("content")
+                        if isinstance(text, str) and len(text) > 160 and "[L3 SSD page #" not in text:
+                            saved_chars += max(0, len(text) - len(stub))
+                            block["content"] = stub
+                            changed = True
+                if changed:
+                    paged_out_items += 1
+        if paged_out_items:
+            self.agent.save_transcript()
+        return {
+            "paged_out_items": paged_out_items,
+            "saved_chars": saved_chars,
+            "staged_page_ids": plan["staged_page_ids"],
+            "report": plan["report"],
+            "vctx": self.vctx_spider_overview(
+                query=focus_query, preset_override=preset, budget_tokens=effective_budget
+            ),
+            "context": self.context(),
+        }
+
+    def page_in_virtual_page(self, page_id: int) -> dict[str, Any]:
+        """Direct O(1) L3 NVMe/SSD -> L1 GPU verbatim page-in verified by FNV-64a CRC."""
+        if self.busy:
+            raise ControlError("Wait for the current turn to finish before paging in from L3 SSD.")
+        from freehand.runtime import vctx_spider as _vctx_spider
+        target_id = int(page_id)
+        if target_id < 2 or (target_id - 2) >= len(self.agent.items):
+            raise ControlError(f"Virtual page #{target_id} is outside this session's transcript.")
+        restored = _vctx_spider.read_virtual_page(self.dir, target_id)
+        if restored is None or not isinstance(restored.get("message"), dict):
+            raise ControlError(f"Virtual page #{target_id} failed FNV-64a CRC verification or could not be read.")
+        self.agent.items[target_id - 2] = restored["message"]
+        self.agent.save_transcript()
+        return {
+            "paged_in_page_id": target_id,
+            "vctx": self.vctx_spider_overview(),
+            "context": self.context(),
+        }
+
     def handoff_brief(self, focus: str = "") -> str:
         """Build a clean local Markdown handoff brief (Claude Code / Codex style) without calling any model."""
         ctx = self.context()
@@ -1558,9 +1753,12 @@ class Controller:
         elif key == "prompt_mode":
             if value not in ("agentic_full", "compact_agent", "direct_chat"):
                 raise ControlError("prompt_mode must be 'agentic_full', 'compact_agent', or 'direct_chat'.")
+        elif key == "spider_preset":
+            if value not in ("auto", "strict", "balanced", "deep"):
+                raise ControlError("spider_preset must be 'auto', 'strict', 'balanced', or 'deep'.")
         elif key == "prebuffer_budget_tokens":
-            if type(value) is not int or (value != 0 and not (512 <= value <= 200_000)):
-                raise ControlError("prebuffer_budget_tokens must be 0 (auto) or 512..200000.")
+            if type(value) is not int or (value != 0 and not (512 <= value <= 2_000_000)):
+                raise ControlError("prebuffer_budget_tokens must be 0 (auto) or 512..2000000.")
         elif key == "compaction":
             from freehand.runtime.compaction import validate
             try:

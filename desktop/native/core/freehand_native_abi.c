@@ -483,3 +483,89 @@ uint32_t freehand_abi_plan_prebuffer_bridge(
         report_out
     );
 }
+
+uint64_t freehand_abi_compute_symbol_bloom(
+    const char *text_bytes,
+    size_t text_length
+)
+{
+    return freehand_vctx_symbol_bloom_u64(text_bytes, text_length);
+}
+
+uint32_t freehand_abi_vctx_wire_spider_web(
+    freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    size_t page_struct_size,
+    uint16_t temperature_q15,
+    uint16_t symbol_weight_q15
+)
+{
+    if (page_struct_size != sizeof(freehand_vctx_page_t)) {
+        return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
+    }
+    return (uint32_t)freehand_vctx_wire_spider_web(
+        pages, page_count, temperature_q15, symbol_weight_q15
+    );
+}
+
+uint32_t freehand_abi_vctx_serialize_index(
+    const freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    uint32_t sync_epoch_u32,
+    size_t page_struct_size,
+    uint8_t *buffer_out,
+    size_t buffer_capacity,
+    size_t *bytes_written_out
+)
+{
+    if (page_struct_size != sizeof(freehand_vctx_page_t)) {
+        return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
+    }
+    return (uint32_t)freehand_vctx_serialize_index(
+        pages, page_count, sync_epoch_u32, buffer_out, buffer_capacity, bytes_written_out
+    );
+}
+
+uint32_t freehand_abi_vctx_deserialize_index(
+    const uint8_t *buffer_in,
+    size_t buffer_length,
+    freehand_vctx_page_t *pages_out,
+    uint32_t max_pages,
+    size_t page_struct_size,
+    uint32_t *page_count_out,
+    uint32_t *sync_epoch_out
+)
+{
+    if (page_struct_size != sizeof(freehand_vctx_page_t)) {
+        return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
+    }
+    return (uint32_t)freehand_vctx_deserialize_index(
+        buffer_in, buffer_length, pages_out, max_pages, page_count_out, sync_epoch_out
+    );
+}
+
+uint32_t freehand_abi_vctx_select_spider_bridge(
+    const freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    size_t page_struct_size,
+    const freehand_vctx_spider_config_t *config,
+    size_t config_struct_size,
+    uint8_t *stage_mask_out,
+    uint16_t *reliability_out_q15,
+    uint32_t output_capacity,
+    freehand_vctx_spider_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    if ((page_struct_size != sizeof(freehand_vctx_page_t))
+        || (config_struct_size != sizeof(freehand_vctx_spider_config_t))
+        || (report_struct_size != sizeof(freehand_vctx_spider_report_t))) {
+        return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
+    }
+    if (output_capacity < page_count) {
+        return (uint32_t)FREEHAND_VCTX_ERR_BUFFER_SMALL;
+    }
+    return (uint32_t)freehand_vctx_select_spider_bridge(
+        pages, page_count, config, stage_mask_out, reliability_out_q15, report_out
+    );
+}

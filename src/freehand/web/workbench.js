@@ -1438,10 +1438,138 @@
               // Ignore transient errors if session closes mid-fetch.
             }
           };
+
+          // 3-Layer Virtual Context & Maximum-Reliability Spider Chain Bridge card (C99 ABI v3).
+          const vctxHost = el("div", "ssd-bridge-card vctx-spider-card");
+          const vctxPinned = new Set([1]);
+          let vctxQuery = "";
+          let vctxPreset = String(bd.spider_preset || "auto");
+          let vctxBudget = Number(bd.prebuffer_budget_tokens || 0);
+          const renderVctxSpider = async () => {
+            try {
+              const plan = await request("vctx-spider", {
+                session: sid,
+                query: vctxQuery,
+                preset: vctxPreset,
+                budget_tokens: String(vctxBudget || 0),
+              });
+              if (!active(body)) return;
+              const rep = plan.report || {};
+              const pr = plan.preset || {};
+              const flow = el("div", "ssd-bridge-flow");
+              const l3Node = el("span", "ssd-flow-node",
+                `L3 SSD: ${rep.total_pages || 0}p (${shortTok(rep.virtual_total_tokens || 0)} virtual)`);
+              l3Node.title = `L3 NVMe/SSD Virtual Context Store (FHVC v1 dual-CRC64, epoch #${plan.sync_epoch || 0}). Holds up to 4,096 virtual pages (~2M-4M tokens).`;
+              const l2Node = el("span", "ssd-flow-node bridge",
+                `L2 Spider (${pr.effective_preset || "balanced"} · >=${pr.min_reliability_pct ?? 30}%): ${rep.pruned_weak_edges || 0} weak pruned`);
+              l2Node.title = `C99 ABI v${plan.abi_version || 3} (${plan.engine}) Maximum-Reliability Path solver (${pr.max_hops || 3} hops max, hard hallucination cutoff).`;
+              const l1Node = el("span", "ssd-flow-node gpu",
+                `L1 GPU (${pr.hardware_tier || "adaptive"}): ${rep.staged_pages || 0}p / ${shortTok(pr.l1_budget_tokens || 0)} cap`);
+              l1Node.title = `Hardware-adaptive L1 physical working window (${shortTok(rep.staged_tokens || 0)} staged, ${rep.saved_percent ?? 0}% saved vs full virtual pool).`;
+              flow.append(l3Node, el("span", "", "→"), l2Node, el("span", "", "→"), l1Node);
+
+              const gridBox = el("div", "ssd-block-grid");
+              for (const pg of (plan.pages || []).slice(0, 128)) {
+                const isBase = pg.page_id === 1;
+                const isPinned = isBase || vctxPinned.has(pg.page_id);
+                const isPagedOut = pg.layer === "L3_SSD";
+                const linksTxt = (pg.links || []).map((l) => `#${l.target_id}(${l.weight_pct}%)`).join(" ");
+                const tile = el("button", "ssd-tile"
+                  + (isBase ? " is-base" : "")
+                  + (isPinned ? " is-pinned" : "")
+                  + (isPagedOut ? " is-archived" : "")
+                  + (pg.reliability_pct >= (pr.min_reliability_pct || 30) ? " is-match" : ""));
+                tile.type = "button";
+                tile.title = `Page #${pg.page_id} · ${pg.layer} · Reliability ${pg.reliability_pct}% · ${pg.token_count} tok`
+                  + (linksTxt ? `\nSpider links: ${linksTxt}` : "")
+                  + (isPagedOut ? "\nClick to Page-In verbatim from L3 SSD (FNV-64a CRC verified)" : isBase ? "\nPinned base page" : "\nClick to pin/unpin in L1 Spider Bridge")
+                  + (pg.preview ? `\n${pg.preview}` : "");
+                const top = el("span", "ssd-tile-id");
+                top.append(el("span", "", `#${pg.page_id}`),
+                  el("span", "", isBase ? "BASE" : isPagedOut ? "L3" : isPinned ? "PIN" : "L1"));
+                tile.append(
+                  top,
+                  el("span", "ssd-tile-meta vctx-tile-rel", `${pg.reliability_pct}% · ${pg.token_count}t`),
+                );
+                if (linksTxt) {
+                  tile.append(el("span", "ssd-tile-meta vctx-tile-links", `→ ${linksTxt}`));
+                }
+                tile.addEventListener("click", async () => {
+                  if (isPagedOut && pg.page_id >= 2) {
+                    const res = await post("vctx-pagein", { session: sid, page_id: pg.page_id, confirm: true });
+                    toast(`Paged-in virtual page #${res.paged_in_page_id} verbatim from L3 SSD (FNV-64a verified).`);
+                    renderBreakdown();
+                    return;
+                  }
+                  if (isBase) return;
+                  if (vctxPinned.has(pg.page_id)) vctxPinned.delete(pg.page_id);
+                  else vctxPinned.add(pg.page_id);
+                  renderVctxSpider();
+                });
+                gridBox.append(tile);
+              }
+              const ctrlRow = el("div", "ssd-bridge-controls");
+              const qBox = el("input");
+              qBox.type = "search";
+              qBox.placeholder = "Query symbols / paths / keywords for Spider Path…";
+              qBox.value = vctxQuery;
+              qBox.addEventListener("change", () => { vctxQuery = qBox.value; renderVctxSpider(); });
+              const presetSel = el("select");
+              presetSel.title = "Maximum-Reliability Spider Cutoff preset (Strict for <=8B local models, Balanced for Frontier/multi-GPU, Deep for 3-hop sweeps).";
+              for (const [pVal, pTxt] of [
+                ["auto", "Auto (Model-aware)"],
+                ["strict", "Strict (Small <=8B)"],
+                ["balanced", "Balanced (Frontier)"],
+                ["deep", "Deep (3-hop)"],
+              ]) {
+                const o = el("option", "", pTxt);
+                o.value = pVal;
+                o.selected = vctxPreset === pVal;
+                presetSel.append(o);
+              }
+              presetSel.addEventListener("change", () => { vctxPreset = presetSel.value; renderVctxSpider(); });
+              const capSel = el("select");
+              capSel.title = "L1 physical GPU/Cloud token budget for Spider Bridge staging (scales from 8K VRAM up to 1M Spark/Cloud).";
+              for (const [bVal, bTxt] of [
+                [0, "Auto L1 (Hardware)"], [8192, "8k L1"], [16384, "16k L1"], [32768, "32k L1"],
+                [65536, "64k L1"], [131072, "128k L1"], [262144, "256k L1"], [524288, "512k L1"], [1048576, "1M L1"],
+              ]) {
+                const o = el("option", "", bTxt);
+                o.value = String(bVal);
+                o.selected = vctxBudget === bVal;
+                capSel.append(o);
+              }
+              capSel.addEventListener("change", () => { vctxBudget = Number(capSel.value); renderVctxSpider(); });
+              const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", async () => {
+                const res = await post("vctx-spider-stage", {
+                  session: sid, confirm: true, focus: qBox.value,
+                  pinned_pages: [...vctxPinned], budget_tokens: vctxBudget, preset: vctxPreset,
+                });
+                const saved = res.report?.saved_percent ?? 0;
+                const pruned = res.report?.pruned_weak_edges ?? 0;
+                toast(res.paged_out_items
+                  ? `Spider Bridge staged ${res.staged_page_ids?.length || 0} reliable pages · paged out ${res.paged_out_items} (${saved}% saved · ${pruned} weak links pruned).`
+                  : `All ${res.report?.total_pages || 0} virtual pages fit inside L1 budget (${pruned} weak links pruned).`);
+                renderBreakdown();
+              }, "ink");
+              stageSpiderBtn.title = "Run C99 Q15 Maximum-Reliability Path search, prune weak hallucination edges below cutoff, stage reliable causal branches to L1, and page out the rest to L3 NVMe/SSD.";
+              ctrlRow.append(qBox, presetSel, capSel, stageSpiderBtn);
+              vctxHost.replaceChildren(
+                heading("3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)"),
+                flow,
+                gridBox,
+                ctrlRow,
+              );
+            } catch {
+              // Ignore transient errors if session closes mid-fetch.
+            }
+          };
+
           const panel = el("div", "ctx-panel");
           panel.append(
             heading(tr("Context window breakdown", "上下文窗口明细"), refreshBtn),
             bar, summary,
+            vctxHost,
             bridgeHost,
             card(tr("Manual context actions", "手动上下文操作"),
               tr("Inspect prefix cache economics, mask/prune bulky logs, or copy a structured checkpoint — never runs without your click.",
@@ -1450,6 +1578,7 @@
             actions("", maskBtn, pruneBtn, handoffBtn),
           );
           breakdownSlot.replaceChildren(panel);
+          renderVctxSpider();
           renderBridgeGrid();
         } catch (err) {
           if (active(body)) breakdownSlot.replaceChildren(text(err.message, "wb-error"));
@@ -3305,6 +3434,26 @@
       modeSel.addEventListener("change", () => guard(() => updateConfig("prompt_mode", modeSel.value, true))());
       modeRow.append(modeSel);
 
+      const spiderRow = el("div", "ctx-pop-ctrl");
+      const spiderLabel = el("span", "ctx-pop-key ctx-has-tip", "Spider cutoff");
+      spiderLabel.title = "3-Layer Virtual Context Spider Chain cutoff: Auto selects Strict (0.45) for compact <=8B models and Balanced (0.30) for Frontier/multi-GPU models.";
+      spiderRow.append(spiderLabel);
+      const spiderSel = el("select");
+      spiderSel.title = spiderLabel.title;
+      for (const [sVal, sTxt] of [
+        ["auto", "Auto (Model-aware)"],
+        ["strict", "Strict (Small <=8B)"],
+        ["balanced", "Balanced (Frontier)"],
+        ["deep", "Deep (3-hop)"],
+      ]) {
+        const opt = el("option", "", sTxt);
+        opt.value = sVal;
+        opt.selected = String(bd.spider_preset || "auto") === sVal;
+        spiderSel.append(opt);
+      }
+      spiderSel.addEventListener("change", () => guard(() => updateConfig("spider_preset", spiderSel.value, true))());
+      spiderRow.append(spiderSel);
+
       const cacheHead = el("div", "ctx-pop-section");
       const cacheBadge = el("span", `ctx-pill-tag ctx-has-tip ${isHot ? "hot" : "cold"}`,
         isHot ? `HOT · ${fmtTtl(bd.ttl_remaining_s)}` : "COLD · $0 bust");
@@ -3329,6 +3478,10 @@
       addCacheRow("SSD → Bridge → GPU",
         `${ssd.block_count || 0} blk (${size((ssd.index_bytes || 0) + (ssd.data_bytes || 0))}) · ${ssd.staged_count || 0} GPU / ${ssd.archived_count || 0} SSD`,
         "Content-addressed FHBI v1 Key-Value SSD Block Store cloning blocks while HOT for fast selective Pre-Buffer Bridge staging on COLD resumes.");
+      const vc = bd.vctx || {};
+      addCacheRow("Virtual Context (3-Layer)",
+        `${shortTok(vc.virtual_tokens || 0)} (${vc.page_count || 0}p) · L1:${vc.l1_gpu_pages || 0} / L3:${vc.l3_ssd_pages || 0} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`,
+        `3-Layer Virtual Context MMU (C99 ABI v${bd.core_abi_version || 3}): L3 NVMe/SSD (up to 4,096 pages / 2M+ tok) <-> L2 Spider (${vc.spider_links || 0} links) <-> L1 GPU (${vc.hardware_tier || "adaptive"}).`);
 
       const ttlRow = el("div", "ctx-pop-ctrl");
       const ttlLabel = el("span", "ctx-pop-key ctx-has-tip", "Cache TTL");
@@ -3392,7 +3545,7 @@
           "Pre-turn baseline: choose Prompt mode, Effective cap, and Cache TTL before Turn 1.");
         const openCtx = button("Context settings…", () => { closePopover(); open("context"); });
         popover.replaceChildren(
-          head, meter, bar, grid, capRow, modeRow,
+          head, meter, bar, grid, capRow, modeRow, spiderRow,
           el("div", "ctx-pop-sep"),
           ttlRow, thinkLabel,
           el("div", "ctx-pop-sep"),
@@ -3401,7 +3554,7 @@
         return;
       }
       popover.replaceChildren(
-        head, meter, bar, grid, capRow, modeRow,
+        head, meter, bar, grid, capRow, modeRow, spiderRow,
         el("div", "ctx-pop-sep"),
         cacheHead, cacheGrid, ttlRow, thinkLabel,
         el("div", "ctx-pop-sep"),

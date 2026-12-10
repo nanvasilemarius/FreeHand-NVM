@@ -33,6 +33,9 @@ $StrictFlags = @(
 
 $CoreSources = @(
     (Join-Path $NativeDir "core\freehand_safe_memory.c"),
+    (Join-Path $NativeDir "core\freehand_checked_math.c"),
+    (Join-Path $NativeDir "core\freehand_wire_codec.c"),
+    (Join-Path $NativeDir "core\freehand_memory_guard.c"),
     (Join-Path $NativeDir "core\freehand_bridge_protocol.c"),
     (Join-Path $NativeDir "core\freehand_context_budget.c"),
     (Join-Path $NativeDir "core\freehand_usage_guard.c"),
@@ -40,6 +43,11 @@ $CoreSources = @(
     (Join-Path $NativeDir "core\freehand_terminal_cleaner.c"),
     (Join-Path $NativeDir "core\freehand_offline_stack.c"),
     (Join-Path $NativeDir "core\freehand_ssd_bridge.c"),
+    (Join-Path $NativeDir "core\freehand_vctx_bloom.c"),
+    (Join-Path $NativeDir "core\freehand_vctx_index_codec.c"),
+    (Join-Path $NativeDir "core\freehand_vctx_spider_graph.c"),
+    (Join-Path $NativeDir "core\freehand_vctx_reliable_path.c"),
+    (Join-Path $NativeDir "core\freehand_vctx_pager.c"),
     (Join-Path $NativeDir "core\freehand_native_abi.c")
 )
 $SharedSources = $CoreSources + @(

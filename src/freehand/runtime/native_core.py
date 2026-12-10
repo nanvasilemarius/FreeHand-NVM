@@ -48,6 +48,12 @@ SSD_INDEX_RECORD_BYTES = 80
 # Minimum and latest supported C ABI versions.
 MINIMUM_ABI_VERSION = 1
 EXPECTED_ABI_V2_VERSION = 2
+EXPECTED_ABI_V3_VERSION = 3
+# Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
+MAXIMUM_VCTX_PAGES = 4096
+# Header and record byte sizes for the deterministic FHVC v1 virtual index format.
+VCTX_INDEX_HEADER_BYTES = 32
+VCTX_INDEX_RECORD_BYTES = 104
 
 
 class _AbiContextInput(ctypes.Structure):
@@ -165,6 +171,59 @@ class _AbiPrebufferPlanReport(ctypes.Structure):
         ("archived_tokens", ctypes.c_uint64),
         ("saved_percent_tenths", ctypes.c_uint32),
         ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiVctxPage(ctypes.Structure):
+    _fields_ = [
+        ("page_id", ctypes.c_uint32),
+        ("token_count", ctypes.c_uint32),
+        ("tier", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("content_hash_lo", ctypes.c_uint64),
+        ("content_hash_hi", ctypes.c_uint64),
+        ("keyword_bloom_u64", ctypes.c_uint64),
+        ("symbol_bloom_u64", ctypes.c_uint64),
+        ("payload_offset_u64", ctypes.c_uint64),
+        ("payload_bytes_u32", ctypes.c_uint32),
+        ("last_access_turn", ctypes.c_uint32),
+        ("payload_crc64", ctypes.c_uint64),
+        ("spider_target_id", ctypes.c_uint32 * 4),
+        ("spider_weight_q15", ctypes.c_uint16 * 4),
+        ("base_importance_q15", ctypes.c_uint16),
+        ("reserved_pad_0", ctypes.c_uint16),
+        ("sync_generation_u32", ctypes.c_uint32),
+    ]
+
+
+class _AbiVctxSpiderConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("l1_budget_tokens", ctypes.c_uint32),
+        ("keep_recent_turns", ctypes.c_uint32),
+        ("max_hops", ctypes.c_uint32),
+        ("min_reliability_q15", ctypes.c_uint16),
+        ("hop_decay_q15", ctypes.c_uint16),
+        ("temperature_q15", ctypes.c_uint16),
+        ("symbol_weight_q15", ctypes.c_uint16),
+        ("query_keyword_bloom_u64", ctypes.c_uint64),
+        ("query_symbol_bloom_u64", ctypes.c_uint64),
+    ]
+
+
+class _AbiVctxSpiderReport(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("total_pages", ctypes.c_uint32),
+        ("staged_pages", ctypes.c_uint32),
+        ("paged_out_pages", ctypes.c_uint32),
+        ("pruned_weak_edges", ctypes.c_uint32),
+        ("spider_hops_executed", ctypes.c_uint32),
+        ("saved_percent_tenths", ctypes.c_uint32),
+        ("max_branch_reliability_q15", ctypes.c_uint32),
+        ("virtual_total_tokens", ctypes.c_uint64),
+        ("staged_tokens", ctypes.c_uint64),
+        ("paged_out_tokens", ctypes.c_uint64),
     ]
 
 
@@ -338,9 +397,58 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_plan_prebuffer_bridge.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_vctx_select_spider_bridge"):
+        library.freehand_abi_compute_symbol_bloom.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        library.freehand_abi_compute_symbol_bloom.restype = ctypes.c_uint64
+
+        library.freehand_abi_vctx_wire_spider_web.argtypes = [
+            ctypes.POINTER(_AbiVctxPage),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.c_uint16,
+            ctypes.c_uint16,
+        ]
+        library.freehand_abi_vctx_wire_spider_web.restype = ctypes.c_uint32
+
+        library.freehand_abi_vctx_serialize_index.argtypes = [
+            ctypes.POINTER(_AbiVctxPage),
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        library.freehand_abi_vctx_serialize_index.restype = ctypes.c_uint32
+
+        library.freehand_abi_vctx_deserialize_index.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiVctxPage),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.freehand_abi_vctx_deserialize_index.restype = ctypes.c_uint32
+
+        library.freehand_abi_vctx_select_spider_bridge.argtypes = [
+            ctypes.POINTER(_AbiVctxPage),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiVctxSpiderConfig),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint16),
+            ctypes.c_uint32,
+            ctypes.POINTER(_AbiVctxSpiderReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_vctx_select_spider_bridge.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1/v2 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1/v2/v3 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -348,7 +456,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V2_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V3_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -875,4 +983,200 @@ def plan_prebuffer_bridge_native(
         "staged_tokens": int(abi_report.staged_tokens),
         "archived_tokens": int(abi_report.archived_tokens),
         "saved_percent": round(int(abi_report.saved_percent_tenths) / 10.0, 1),
+    }
+
+
+def compute_symbol_bloom_native(text_value: str) -> int | None:
+    """Compute 64-bit code-symbol & file-path Bloom filter in C99 (ABI v3)."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 3:
+        return None
+    raw_bytes = text_value.encode("utf-8", "replace")
+    return int(_NATIVE_LIBRARY.freehand_abi_compute_symbol_bloom(raw_bytes, len(raw_bytes)))
+
+
+def _vctx_pages_to_c_array(pages: list[dict[str, Any]]) -> tuple[Any, int]:
+    bounded = pages[:MAXIMUM_VCTX_PAGES]
+    c_array = (_AbiVctxPage * max(1, len(bounded)))()
+    for idx, page in enumerate(bounded):
+        c_lo, c_hi = _split_hex_digest_128(str(page.get("content_hash", "")))
+        targets_in = list(page.get("spider_target_id") or [0, 0, 0, 0])[:4]
+        weights_in = list(page.get("spider_weight_q15") or [0, 0, 0, 0])[:4]
+        while len(targets_in) < 4:
+            targets_in.append(0)
+        while len(weights_in) < 4:
+            weights_in.append(0)
+        c_array[idx] = _AbiVctxPage(
+            page_id=max(1, int(page.get("page_id", idx + 1))),
+            token_count=max(0, int(page.get("token_count", 0))),
+            tier=max(0, min(2, int(page.get("tier", 1)))),
+            flags=max(0, int(page.get("flags", 0))),
+            content_hash_lo=c_lo,
+            content_hash_hi=c_hi,
+            keyword_bloom_u64=int(page.get("keyword_bloom_u64", 0)) & 0xFFFFFFFFFFFFFFFF,
+            symbol_bloom_u64=int(page.get("symbol_bloom_u64", 0)) & 0xFFFFFFFFFFFFFFFF,
+            payload_offset_u64=max(0, int(page.get("payload_offset_u64", 0))),
+            payload_bytes_u32=max(0, int(page.get("payload_bytes_u32", 0))),
+            last_access_turn=max(0, int(page.get("last_access_turn", 0))),
+            payload_crc64=int(page.get("payload_crc64", 0)) & 0xFFFFFFFFFFFFFFFF,
+            spider_target_id=(ctypes.c_uint32 * 4)(*(max(0, int(v)) for v in targets_in)),
+            spider_weight_q15=(ctypes.c_uint16 * 4)(*(max(0, min(32768, int(v))) for v in weights_in)),
+            base_importance_q15=max(0, min(32768, int(page.get("base_importance_q15", 8192)))),
+            reserved_pad_0=0,
+            sync_generation_u32=max(0, int(page.get("sync_generation_u32", 0))),
+        )
+    return c_array, len(bounded)
+
+
+def _vctx_c_page_to_dict(item: _AbiVctxPage) -> dict[str, Any]:
+    return {
+        "page_id": int(item.page_id),
+        "token_count": int(item.token_count),
+        "tier": int(item.tier),
+        "flags": int(item.flags),
+        "content_hash": f"{int(item.content_hash_lo):016x}{int(item.content_hash_hi):016x}",
+        "keyword_bloom_u64": int(item.keyword_bloom_u64),
+        "symbol_bloom_u64": int(item.symbol_bloom_u64),
+        "payload_offset_u64": int(item.payload_offset_u64),
+        "payload_bytes_u32": int(item.payload_bytes_u32),
+        "last_access_turn": int(item.last_access_turn),
+        "payload_crc64": int(item.payload_crc64),
+        "spider_target_id": [int(item.spider_target_id[k]) for k in range(4)],
+        "spider_weight_q15": [int(item.spider_weight_q15[k]) for k in range(4)],
+        "base_importance_q15": int(item.base_importance_q15),
+        "sync_generation_u32": int(item.sync_generation_u32),
+    }
+
+
+def vctx_wire_spider_web_native(
+    pages: list[dict[str, Any]],
+    *,
+    temperature_q15: int = 16384,
+    symbol_weight_q15: int = 21299,
+) -> list[dict[str, Any]] | None:
+    """Deterministically wire Top-4 outgoing Spider Web links across up to 4,096 pages in C99."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 3:
+        return None
+    c_array, count = _vctx_pages_to_c_array(pages)
+    if count == 0:
+        return []
+    status_code = _NATIVE_LIBRARY.freehand_abi_vctx_wire_spider_web(
+        c_array,
+        count,
+        ctypes.sizeof(_AbiVctxPage),
+        max(0, min(32768, int(temperature_q15))),
+        max(0, min(32768, int(symbol_weight_q15))),
+    )
+    if status_code != 0:
+        return None
+    return [_vctx_c_page_to_dict(c_array[i]) for i in range(count)]
+
+
+def vctx_serialize_index_native(pages: list[dict[str, Any]], sync_epoch: int = 1) -> bytes | None:
+    """Serialize up to 4,096 Virtual Context pages into dual-CRC64 FHVC v1 bytes in C99."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 3:
+        return None
+    c_array, count = _vctx_pages_to_c_array(pages)
+    capacity = VCTX_INDEX_HEADER_BYTES + (count * VCTX_INDEX_RECORD_BYTES)
+    out_buffer = (ctypes.c_uint8 * max(1, capacity))()
+    bytes_written = ctypes.c_size_t(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_vctx_serialize_index(
+        c_array,
+        count,
+        max(0, int(sync_epoch)),
+        ctypes.sizeof(_AbiVctxPage),
+        out_buffer,
+        capacity,
+        ctypes.byref(bytes_written),
+    )
+    if status_code != 0:
+        return None
+    return bytes(out_buffer[: bytes_written.value])
+
+
+def vctx_deserialize_index_native(raw_bytes: bytes) -> tuple[list[dict[str, Any]], int] | None:
+    """Deserialize and dual-CRC64 verify FHVC v1 bytes into Virtual Context page dicts in C99."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 3 or not raw_bytes:
+        return None
+    in_buffer = (ctypes.c_uint8 * len(raw_bytes)).from_buffer_copy(raw_bytes)
+    out_array = (_AbiVctxPage * MAXIMUM_VCTX_PAGES)()
+    page_count = ctypes.c_uint32(0)
+    sync_epoch = ctypes.c_uint32(0)
+    status_code = _NATIVE_LIBRARY.freehand_abi_vctx_deserialize_index(
+        in_buffer,
+        len(raw_bytes),
+        out_array,
+        MAXIMUM_VCTX_PAGES,
+        ctypes.sizeof(_AbiVctxPage),
+        ctypes.byref(page_count),
+        ctypes.byref(sync_epoch),
+    )
+    if status_code != 0:
+        return None
+    return [_vctx_c_page_to_dict(out_array[i]) for i in range(int(page_count.value))], int(sync_epoch.value)
+
+
+def vctx_select_spider_bridge_native(
+    pages: list[dict[str, Any]],
+    *,
+    l1_budget_tokens: int,
+    keep_recent_turns: int,
+    max_hops: int,
+    min_reliability_q15: int,
+    hop_decay_q15: int,
+    temperature_q15: int,
+    symbol_weight_q15: int,
+    query_keyword_bloom_u64: int,
+    query_symbol_bloom_u64: int,
+) -> tuple[list[bool], list[int], dict[str, Any]] | None:
+    """Run C99 Maximum-Reliability Path Spider Bridge across up to 4,096 virtual pages (ABI v3)."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 3:
+        return None
+    c_array, count = _vctx_pages_to_c_array(pages)
+    if count == 0:
+        return [], [], {
+            "total_pages": 0, "staged_pages": 0, "paged_out_pages": 0,
+            "pruned_weak_edges": 0, "spider_hops_executed": 0,
+            "saved_percent": 0.0, "max_branch_reliability_q15": 0,
+            "virtual_total_tokens": 0, "staged_tokens": 0, "paged_out_tokens": 0,
+        }
+    cfg = _AbiVctxSpiderConfig(
+        struct_size=ctypes.sizeof(_AbiVctxSpiderConfig),
+        l1_budget_tokens=max(0, int(l1_budget_tokens)),
+        keep_recent_turns=max(0, int(keep_recent_turns)),
+        max_hops=max(0, min(3, int(max_hops))),
+        min_reliability_q15=max(0, min(32768, int(min_reliability_q15))),
+        hop_decay_q15=max(0, min(32768, int(hop_decay_q15))),
+        temperature_q15=max(0, min(32768, int(temperature_q15))),
+        symbol_weight_q15=max(0, min(32768, int(symbol_weight_q15))),
+        query_keyword_bloom_u64=int(query_keyword_bloom_u64) & 0xFFFFFFFFFFFFFFFF,
+        query_symbol_bloom_u64=int(query_symbol_bloom_u64) & 0xFFFFFFFFFFFFFFFF,
+    )
+    stage_mask = (ctypes.c_uint8 * count)()
+    rel_out = (ctypes.c_uint16 * count)()
+    rep = _AbiVctxSpiderReport(struct_size=ctypes.sizeof(_AbiVctxSpiderReport))
+    status_code = _NATIVE_LIBRARY.freehand_abi_vctx_select_spider_bridge(
+        c_array,
+        count,
+        ctypes.sizeof(_AbiVctxPage),
+        ctypes.byref(cfg),
+        ctypes.sizeof(cfg),
+        stage_mask,
+        rel_out,
+        count,
+        ctypes.byref(rep),
+        ctypes.sizeof(rep),
+    )
+    if status_code != 0:
+        return None
+    return [bool(stage_mask[i]) for i in range(count)], [int(rel_out[i]) for i in range(count)], {
+        "total_pages": int(rep.total_pages),
+        "staged_pages": int(rep.staged_pages),
+        "paged_out_pages": int(rep.paged_out_pages),
+        "pruned_weak_edges": int(rep.pruned_weak_edges),
+        "spider_hops_executed": int(rep.spider_hops_executed),
+        "saved_percent": round(int(rep.saved_percent_tenths) / 10.0, 1),
+        "max_branch_reliability_q15": int(rep.max_branch_reliability_q15),
+        "virtual_total_tokens": int(rep.virtual_total_tokens),
+        "staged_tokens": int(rep.staged_tokens),
+        "paged_out_tokens": int(rep.paged_out_tokens),
     }

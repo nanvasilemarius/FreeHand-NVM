@@ -424,6 +424,224 @@ static bool freehand_test_ssd_kv_index_and_prebuffer_bridge(void)
         && (plan_report.staged_tokens == 1000u) && (plan_report.saved_percent_tenths > 900u);
 }
 
+static freehand_vctx_page_t g_test_vctx_pages[2048];
+static uint8_t g_test_vctx_wire_buf[FREEHAND_VCTX_HEADER_BYTES + (8u * FREEHAND_VCTX_RECORD_BYTES) + 4u];
+static uint8_t g_test_vctx_stage_mask[2048];
+static uint16_t g_test_vctx_rel_q15[2048];
+
+static bool freehand_test_memory_safety_guards(void)
+{
+    uint32_t out_u32 = 0u;
+    size_t out_sz = 0u;
+    uint8_t wire_buf[16];
+    freehand_wire_writer_t writer;
+    freehand_wire_reader_t reader;
+    uint16_t dec_u16 = 0u;
+    uint32_t dec_u32 = 0u;
+    uint64_t dec_u64 = 0u;
+    freehand_canary_pair_t canary;
+
+    if (freehand_checked_add_u32(UINT32_MAX, 1u, &out_u32) != FREEHAND_STATUS_OVERFLOW) {
+        return false;
+    }
+    if (freehand_checked_sub_size(4u, 9u, &out_sz) != FREEHAND_STATUS_OVERFLOW) {
+        return false;
+    }
+    if (freehand_checked_mul_size(SIZE_MAX, 2u, &out_sz) != FREEHAND_STATUS_OVERFLOW) {
+        return false;
+    }
+    if ((freehand_q15_ratio_u16(10u, 0u) != 0u) || (freehand_q15_mul_u16(32768u, 16384u) != 16384u)) {
+        return false;
+    }
+    if (freehand_wire_writer_init(&writer, wire_buf, 14u) != FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((freehand_wire_put_u16_le(&writer, 0x1234u) != FREEHAND_STATUS_OK)
+        || (freehand_wire_put_u32_le(&writer, 0x89ABCDEFu) != FREEHAND_STATUS_OK)
+        || (freehand_wire_put_u64_le(&writer, 0x0123456789ABCDEFULL) != FREEHAND_STATUS_OK)
+        || (freehand_wire_put_u16_le(&writer, 1u) != FREEHAND_STATUS_BUFFER_TOO_SMALL)) {
+        return false;
+    }
+    if ((wire_buf[0] != 0x34u) || (wire_buf[1] != 0x12u) || (wire_buf[2] != 0xEFu)) {
+        return false;
+    }
+    (void)freehand_wire_reader_init(&reader, wire_buf, 14u);
+    if ((freehand_wire_get_u16_le(&reader, &dec_u16) != FREEHAND_STATUS_OK)
+        || (freehand_wire_get_u32_le(&reader, &dec_u32) != FREEHAND_STATUS_OK)
+        || (freehand_wire_get_u64_le(&reader, &dec_u64) != FREEHAND_STATUS_OK)
+        || (freehand_wire_reader_expect_eof(&reader) != FREEHAND_STATUS_OK)) {
+        return false;
+    }
+    if ((dec_u16 != 0x1234u) || (dec_u32 != 0x89ABCDEFu) || (dec_u64 != 0x0123456789ABCDEFULL)) {
+        return false;
+    }
+    if (freehand_guard_ranges_disjoint(&wire_buf[0], 8u, &wire_buf[4], 8u)) {
+        return false;
+    }
+    if (!freehand_guard_ranges_disjoint(&wire_buf[0], 8u, &wire_buf[8], 8u)) {
+        return false;
+    }
+    (void)freehand_guard_canary_stamp(&canary);
+    if (!freehand_guard_canary_verify(&canary)) {
+        return false;
+    }
+    canary.secondary_word ^= 1ULL;
+    return !freehand_guard_canary_verify(&canary);
+}
+
+static bool freehand_test_vctx_fhvc_codec_and_graph(void)
+{
+    freehand_vctx_page_t src_pages[3];
+    freehand_vctx_page_t dst_pages[3];
+    size_t written = 0u;
+    uint32_t decoded_count = 0u;
+    uint32_t decoded_epoch = 0u;
+    uint32_t idx = 0u;
+    const char *sym_a = "def round_threshold_v2(): return src/freehand/vctx_spider.py";
+    const char *sym_b = "call round_threshold_v2 in src/freehand/vctx_spider.py";
+    const char *sym_c = "unrelated weather forecast note";
+
+    (void)freehand_zero_memory(src_pages, sizeof(src_pages), sizeof(src_pages));
+    (void)freehand_zero_memory(dst_pages, sizeof(dst_pages), sizeof(dst_pages));
+    for (idx = 0u; idx < 3u; idx += 1u) {
+        src_pages[idx].page_id = idx + 1u;
+        src_pages[idx].token_count = 400u;
+        src_pages[idx].tier = (idx == 0u) ? 0u : 1u;
+        src_pages[idx].flags = (idx == 0u) ? (uint32_t)FREEHAND_VCTX_FLAG_PINNED_BASE : (uint32_t)FREEHAND_VCTX_FLAG_L3_SSD;
+        src_pages[idx].base_importance_q15 = 16384u;
+    }
+    src_pages[0].symbol_bloom_u64 = freehand_abi_compute_symbol_bloom(sym_a, 58u);
+    src_pages[1].symbol_bloom_u64 = freehand_abi_compute_symbol_bloom(sym_b, 54u);
+    src_pages[2].symbol_bloom_u64 = freehand_abi_compute_symbol_bloom(sym_c, 31u);
+    src_pages[0].keyword_bloom_u64 = freehand_vctx_keyword_bloom_u64(sym_a, 58u);
+    src_pages[1].keyword_bloom_u64 = freehand_vctx_keyword_bloom_u64(sym_b, 54u);
+    src_pages[2].keyword_bloom_u64 = freehand_vctx_keyword_bloom_u64(sym_c, 31u);
+    if (freehand_abi_vctx_wire_spider_web(src_pages, 3u, sizeof(freehand_vctx_page_t), 9830u, 22938u)
+        != (uint32_t)FREEHAND_VCTX_OK) {
+        return false;
+    }
+    if ((src_pages[0].spider_target_id[0] != 2u) || (src_pages[0].spider_weight_q15[0] == 0u)) {
+        return false;
+    }
+    if (freehand_abi_vctx_serialize_index(
+            src_pages, 3u, 7u, sizeof(freehand_vctx_page_t), g_test_vctx_wire_buf, sizeof(g_test_vctx_wire_buf), &written)
+        != (uint32_t)FREEHAND_VCTX_OK) {
+        return false;
+    }
+    if (freehand_abi_vctx_deserialize_index(
+            g_test_vctx_wire_buf, written, dst_pages, 3u, sizeof(freehand_vctx_page_t), &decoded_count, &decoded_epoch)
+        != (uint32_t)FREEHAND_VCTX_OK) {
+        return false;
+    }
+    if ((decoded_count != 3u) || (decoded_epoch != 7u) || (dst_pages[0].spider_target_id[0] != 2u)) {
+        return false;
+    }
+    /* Flip one payload bit: must fail CRC verification. */
+    g_test_vctx_wire_buf[written - 1u] ^= 0x01u;
+    if (freehand_abi_vctx_deserialize_index(
+            g_test_vctx_wire_buf, written, dst_pages, 3u, sizeof(freehand_vctx_page_t), &decoded_count, &decoded_epoch)
+        != (uint32_t)FREEHAND_VCTX_ERR_CORRUPT_CRC) {
+        return false;
+    }
+    g_test_vctx_wire_buf[written - 1u] ^= 0x01u;
+    /* Trailing byte must be rejected. */
+    if (freehand_abi_vctx_deserialize_index(
+            g_test_vctx_wire_buf, written + 1u, dst_pages, 3u, sizeof(freehand_vctx_page_t), &decoded_count, &decoded_epoch)
+        != (uint32_t)FREEHAND_VCTX_ERR_TRAILING_BYTES) {
+        return false;
+    }
+    /* Self-loop must fail graph validation. */
+    src_pages[1].spider_target_id[0] = 2u;
+    return freehand_vctx_validate_spider_graph(src_pages, 3u) == FREEHAND_VCTX_ERR_BAD_GRAPH;
+}
+
+static bool freehand_test_vctx_spider_reliable_path(void)
+{
+    freehand_vctx_page_t chain_pages[5];
+    uint8_t chain_mask[5];
+    uint16_t chain_rel[5];
+    freehand_vctx_spider_config_t cfg;
+    freehand_vctx_spider_report_t rep;
+    uint32_t idx = 0u;
+    const char *q_sym = "round_threshold_v2";
+    uint64_t q_bloom = freehand_abi_compute_symbol_bloom(q_sym, 18u);
+
+    if (freehand_abi_version() != 3u) {
+        return false;
+    }
+    (void)freehand_zero_memory(chain_pages, sizeof(chain_pages), sizeof(chain_pages));
+    for (idx = 0u; idx < 5u; idx += 1u) {
+        chain_pages[idx].page_id = idx + 1u;
+        chain_pages[idx].token_count = 300u;
+        chain_pages[idx].tier = 1u;
+        chain_pages[idx].flags = (uint32_t)FREEHAND_VCTX_FLAG_L3_SSD;
+    }
+    /* Page 1 matches query. Direct shortcut 1->4 is weak (0.40) and pruned; 1->2->3->4 is 0.95/hop and wins! */
+    chain_pages[0].symbol_bloom_u64 = q_bloom;
+    chain_pages[0].spider_target_id[0] = 2u;
+    chain_pages[0].spider_weight_q15[0] = 31130u;
+    chain_pages[0].spider_target_id[1] = 4u;
+    chain_pages[0].spider_weight_q15[1] = 13107u;
+    chain_pages[0].spider_target_id[2] = 5u;
+    chain_pages[0].spider_weight_q15[2] = 6554u;
+    chain_pages[1].spider_target_id[0] = 3u;
+    chain_pages[1].spider_weight_q15[0] = 31130u;
+    chain_pages[2].spider_target_id[0] = 4u;
+    chain_pages[2].spider_weight_q15[0] = 31130u;
+
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.l1_budget_tokens = 1500u;
+    cfg.keep_recent_turns = 0u;
+    cfg.max_hops = 3u;
+    cfg.min_reliability_q15 = 14746u;
+    cfg.hop_decay_q15 = 31130u;
+    cfg.temperature_q15 = 9830u;
+    cfg.symbol_weight_q15 = 32768u;
+    cfg.query_keyword_bloom_u64 = 0u;
+    cfg.query_symbol_bloom_u64 = q_bloom;
+    rep.struct_size = (uint32_t)sizeof(rep);
+
+    if (freehand_abi_vctx_select_spider_bridge(
+            chain_pages, 5u, sizeof(freehand_vctx_page_t), &cfg, sizeof(cfg),
+            chain_mask, chain_rel, 5u, &rep, sizeof(rep)) != (uint32_t)FREEHAND_VCTX_OK) {
+        return false;
+    }
+    if ((chain_mask[0] != 1u) || (chain_mask[1] != 1u) || (chain_mask[2] != 1u)
+        || (chain_mask[3] != 1u) || (chain_mask[4] != 0u)) {
+        return false;
+    }
+    if ((chain_rel[3] <= 14746u) || (rep.pruned_weak_edges < 2u) || !freehand_vctx_path_scratchpad_healthy()) {
+        return false;
+    }
+
+    /* Scale test: 2,048 virtual pages (~1.23M virtual tokens) packed cleanly into a 32K L1 GPU window. */
+    (void)freehand_zero_memory(g_test_vctx_pages, sizeof(g_test_vctx_pages), sizeof(g_test_vctx_pages));
+    for (idx = 0u; idx < 2048u; idx += 1u) {
+        g_test_vctx_pages[idx].page_id = idx + 1u;
+        g_test_vctx_pages[idx].token_count = 600u;
+        g_test_vctx_pages[idx].tier = (idx == 0u) ? 0u : 1u;
+        g_test_vctx_pages[idx].flags = (idx == 0u)
+            ? (uint32_t)FREEHAND_VCTX_FLAG_PINNED_BASE
+            : (uint32_t)FREEHAND_VCTX_FLAG_L3_SSD;
+        g_test_vctx_pages[idx].base_importance_q15 = 8192u;
+    }
+    g_test_vctx_pages[1200].symbol_bloom_u64 = q_bloom;
+    cfg.l1_budget_tokens = 32000u;
+    cfg.keep_recent_turns = 8u;
+    rep.struct_size = (uint32_t)sizeof(rep);
+    if (freehand_abi_vctx_select_spider_bridge(
+            g_test_vctx_pages, 2048u, sizeof(freehand_vctx_page_t), &cfg, sizeof(cfg),
+            g_test_vctx_stage_mask, g_test_vctx_rel_q15, 2048u, &rep, sizeof(rep)) != (uint32_t)FREEHAND_VCTX_OK) {
+        return false;
+    }
+    return (rep.virtual_total_tokens == 1228800ULL)
+        && (g_test_vctx_stage_mask[0] == 1u)
+        && (g_test_vctx_stage_mask[1200] == 1u)
+        && (g_test_vctx_stage_mask[2047] == 1u)
+        && (rep.saved_percent_tenths >= 950u)
+        && freehand_vctx_path_scratchpad_healthy();
+}
+
 #if defined(_WIN32)
 static bool freehand_test_windows_pal_backend(void)
 {
@@ -531,6 +749,24 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_ssd_kv_index_and_prebuffer_bridge");
+
+    if (!freehand_test_memory_safety_guards()) {
+        freehand_write_test_line("FAIL: freehand_test_memory_safety_guards");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_memory_safety_guards");
+
+    if (!freehand_test_vctx_fhvc_codec_and_graph()) {
+        freehand_write_test_line("FAIL: freehand_test_vctx_fhvc_codec_and_graph");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_vctx_fhvc_codec_and_graph");
+
+    if (!freehand_test_vctx_spider_reliable_path()) {
+        freehand_write_test_line("FAIL: freehand_test_vctx_spider_reliable_path");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_vctx_spider_reliable_path");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

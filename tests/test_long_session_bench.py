@@ -175,4 +175,4 @@ def test_c99_abi_v2_prebuffer_throughput_under_100_blocks() -> None:
     avg_ms = ((time.perf_counter() - t0) / 50.0) * 1000.0
     assert avg_ms < 25.0, f"Expected fast C99/Python bridge loop, got {avg_ms:.2f}ms"
     if native_core.is_native_core_loaded():
-        assert native_core.native_abi_version() == 2
+        assert native_core.native_abi_version() >= 2

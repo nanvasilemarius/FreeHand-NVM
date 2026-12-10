@@ -476,3 +476,6 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .ssd-bridge-controls select, .ssd-bridge-controls input { padding: 5px 8px; border-radius: 8px;
   border: 1px solid var(--hair); background: var(--bg); color: var(--ink); font: inherit; }
 .ssd-bridge-controls select option { background-color: var(--bg); color: var(--ink); }
+.vctx-spider-card { border-color: color-mix(in srgb, var(--ok) 32%, var(--hair)); }
+.vctx-tile-rel { color: var(--soft); font-weight: 500; }
+.vctx-tile-links { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ok); }

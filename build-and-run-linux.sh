@@ -48,6 +48,9 @@ mkdir -p "$BUILD_DIR" "$DIST_DIR"
 
 CORE_SOURCES=(
   "$NATIVE_DIR/core/freehand_safe_memory.c"
+  "$NATIVE_DIR/core/freehand_checked_math.c"
+  "$NATIVE_DIR/core/freehand_wire_codec.c"
+  "$NATIVE_DIR/core/freehand_memory_guard.c"
   "$NATIVE_DIR/core/freehand_bridge_protocol.c"
   "$NATIVE_DIR/core/freehand_context_budget.c"
   "$NATIVE_DIR/core/freehand_usage_guard.c"
@@ -55,6 +58,11 @@ CORE_SOURCES=(
   "$NATIVE_DIR/core/freehand_terminal_cleaner.c"
   "$NATIVE_DIR/core/freehand_offline_stack.c"
   "$NATIVE_DIR/core/freehand_ssd_bridge.c"
+  "$NATIVE_DIR/core/freehand_vctx_bloom.c"
+  "$NATIVE_DIR/core/freehand_vctx_index_codec.c"
+  "$NATIVE_DIR/core/freehand_vctx_spider_graph.c"
+  "$NATIVE_DIR/core/freehand_vctx_reliable_path.c"
+  "$NATIVE_DIR/core/freehand_vctx_pager.c"
   "$NATIVE_DIR/core/freehand_native_abi.c"
 )
 

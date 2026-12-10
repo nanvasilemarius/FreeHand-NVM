@@ -24,11 +24,20 @@
 #define FREEHAND_NATIVE_ABI_H
 
 #include "freehand_cache_stack.h"
+#include "freehand_checked_math.h"
 #include "freehand_context_budget.h"
+#include "freehand_memory_guard.h"
 #include "freehand_offline_stack.h"
 #include "freehand_ssd_bridge.h"
 #include "freehand_terminal_cleaner.h"
 #include "freehand_usage_guard.h"
+#include "freehand_vctx_bloom.h"
+#include "freehand_vctx_index_codec.h"
+#include "freehand_vctx_pager.h"
+#include "freehand_vctx_reliable_path.h"
+#include "freehand_vctx_spider_graph.h"
+#include "freehand_vctx_types.h"
+#include "freehand_wire_codec.h"
 
 #if defined(_WIN32)
 #if defined(FREEHAND_BUILD_SHARED)
@@ -43,7 +52,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 2u
+    FREEHAND_NATIVE_ABI_VERSION = 3u
 };
 
 typedef struct freehand_abi_context_input {
@@ -281,6 +290,52 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_plan_prebuffer_bridge(
     uint8_t *stage_mask_out,
     uint32_t stage_mask_capacity,
     freehand_prebuffer_plan_report_t *report_out,
+    size_t report_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint64_t freehand_abi_compute_symbol_bloom(
+    const char *text_bytes,
+    size_t text_length
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_wire_spider_web(
+    freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    size_t page_struct_size,
+    uint16_t temperature_q15,
+    uint16_t symbol_weight_q15
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_serialize_index(
+    const freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    uint32_t sync_epoch_u32,
+    size_t page_struct_size,
+    uint8_t *buffer_out,
+    size_t buffer_capacity,
+    size_t *bytes_written_out
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_deserialize_index(
+    const uint8_t *buffer_in,
+    size_t buffer_length,
+    freehand_vctx_page_t *pages_out,
+    uint32_t max_pages,
+    size_t page_struct_size,
+    uint32_t *page_count_out,
+    uint32_t *sync_epoch_out
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_select_spider_bridge(
+    const freehand_vctx_page_t *pages,
+    uint32_t page_count,
+    size_t page_struct_size,
+    const freehand_vctx_spider_config_t *config,
+    size_t config_struct_size,
+    uint8_t *stage_mask_out,
+    uint16_t *reliability_out_q15,
+    uint32_t output_capacity,
+    freehand_vctx_spider_report_t *report_out,
     size_t report_struct_size
 );
 

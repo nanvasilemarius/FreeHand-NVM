@@ -13,6 +13,9 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 set(FREEHAND_CORE_SOURCES
     core/freehand_safe_memory.c
+    core/freehand_checked_math.c
+    core/freehand_wire_codec.c
+    core/freehand_memory_guard.c
     core/freehand_bridge_protocol.c
     core/freehand_context_budget.c
     core/freehand_usage_guard.c
@@ -20,6 +23,11 @@ set(FREEHAND_CORE_SOURCES
     core/freehand_terminal_cleaner.c
     core/freehand_offline_stack.c
     core/freehand_ssd_bridge.c
+    core/freehand_vctx_bloom.c
+    core/freehand_vctx_index_codec.c
+    core/freehand_vctx_spider_graph.c
+    core/freehand_vctx_reliable_path.c
+    core/freehand_vctx_pager.c
     core/freehand_native_abi.c
 )
 

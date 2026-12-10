@@ -432,6 +432,123 @@ def _tool_outputs(items: list[dict[str, Any]], prov_name: str) -> list[str]:
     return [str(i.get("content") or "") for i in items if i.get("role") == "tool"]
 
 
+def cmd_vctx(args: argparse.Namespace) -> int:
+    """Zero-tool-overhead CLI for querying FreeHand's 3-Layer Virtual Context MMU (L1/L2/L3)."""
+    from freehand import session
+    from freehand.runtime import vctx_spider
+
+    target_dir: Path | None = None
+    if getattr(args, "session", None):
+        target_dir = session.find(args.session)
+    elif os.environ.get("FREEHAND_SESSION"):
+        cand = Path(os.environ["FREEHAND_SESSION"])
+        if cand.is_dir():
+            target_dir = cand
+    if target_dir is None:
+        rows = session.sessions(Path.cwd())
+        if rows:
+            target_dir = rows[0]["path"]
+    if target_dir is None or not target_dir.is_dir():
+        print("No Freehand session found (pass --session <id> or run inside a session folder).", file=sys.stderr)
+        return 1
+
+    cfg: dict[str, Any] = {}
+    cfg_file = target_dir / "config.json"
+    if cfg_file.is_file():
+        try:
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = {}
+    model_name = str(cfg.get("model") or "")
+    window = int(cfg.get("context_window") or 0)
+    preset = str(getattr(args, "preset", None) or cfg.get("spider_preset") or "auto")
+    action = getattr(args, "vctx_action", None) or "status"
+
+    pages, sync_epoch, engine = vctx_spider.load_virtual_pages(target_dir)
+    if not pages and (target_dir / "transcript.json").is_file():
+        try:
+            items = json.loads((target_dir / "transcript.json").read_text(encoding="utf-8"))
+            if isinstance(items, list):
+                prompt_text = (target_dir / "prompt.md").read_text(encoding="utf-8") if (target_dir / "prompt.md").is_file() else ""
+                sync_res = vctx_spider.sync_virtual_pages(
+                    target_dir,
+                    [{"role": "system", "content": prompt_text}] + items,
+                    model_name=model_name,
+                    physical_window_tokens=window,
+                    preset_override=preset,
+                )
+                pages = sync_res["pages"]
+                sync_epoch = int(sync_res["sync_epoch"])
+                engine = str(sync_res["engine"])
+        except (OSError, ValueError):
+            pass
+
+    if action == "status":
+        total_tok = sum(int(p.get("token_count", 0)) for p in pages)
+        links = sum(sum(1 for t in (p.get("spider_target_id") or []) if int(t) > 0) for p in pages)
+        payload = {
+            "session": target_dir.name,
+            "engine": engine,
+            "page_count": len(pages),
+            "virtual_tokens": total_tok,
+            "spider_links": links,
+            "sync_epoch": sync_epoch,
+            "preset": preset,
+        }
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"VCTX [{engine}] session={target_dir.name} pages={len(pages)} "
+                  f"virtual_tokens={total_tok:,} spider_links={links} epoch={sync_epoch}")
+        return 0
+
+    if action in ("search", "spider"):
+        query = " ".join(getattr(args, "query", []) or []).strip()
+        plan = vctx_spider.select_spider_bridge(
+            target_dir,
+            query_text=query,
+            model_name=model_name,
+            physical_window_tokens=window,
+            preset_override=preset,
+            l1_budget_tokens=int(getattr(args, "budget", 0) or 0),
+        )
+        ranked = sorted(plan["pages"], key=lambda p: (-int(p["reliability_q15"]), int(p["page_id"])))
+        top_n = max(1, min(int(getattr(args, "limit", 10) or 10), 50))
+        if getattr(args, "json", False):
+            print(json.dumps({
+                "engine": plan["engine"],
+                "preset": plan["preset"]["effective_preset"],
+                "report": plan["report"],
+                "staged_page_ids": plan["staged_page_ids"],
+                "top_pages": ranked[:top_n],
+            }, indent=2))
+        else:
+            rep = plan["report"]
+            print(f"Spider [{plan['engine']} · {plan['preset']['effective_preset']} · "
+                  f"cutoff {plan['preset']['min_reliability_pct']}%] "
+                  f"staged={rep['staged_pages']}/{rep['total_pages']} "
+                  f"pruned_weak_edges={rep['pruned_weak_edges']} saved={rep['saved_percent']}%")
+            for p in ranked[:top_n]:
+                if query and int(p["reliability_q15"]) == 0 and not p["staged"]:
+                    continue
+                links_txt = ", ".join(f"#{lk['target_id']}({lk['weight_pct']}%)" for lk in p["links"])
+                print(f"  page #{p['page_id']:<4} {p['layer']:<6} rel={p['reliability_pct']:>5.1f}% "
+                      f"tok={p['token_count']:<6} links=[{links_txt}]")
+        return 0
+
+    if action == "pagein":
+        page_id = int(getattr(args, "page_id", 0) or 0)
+        restored = vctx_spider.read_virtual_page(target_dir, page_id)
+        if restored is None:
+            print(f"Virtual page #{page_id} not found or failed FNV-64a CRC verification.", file=sys.stderr)
+            return 1
+        print(json.dumps(restored["message"], indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"Unknown vctx action: {action}", file=sys.stderr)
+    return 2
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Live check of a provider or the ChatGPT sign-in: model list, then a tiny agent run that streams, calls bash,
     carries reasoning and harness status messages across requests, and finishes."""
@@ -1314,6 +1431,24 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_gc)
     sub.add_parser("update", help="upgrade Freehand with the tool that installed it (uv, pipx or pip)").set_defaults(
         func=cmd_update)
+    p = sub.add_parser("vctx", help="3-layer virtual context MMU (L1 GPU / L2 C99 Spider / L3 SSD)")
+    p.add_argument("--session", help="session ID or unique prefix (default: $FREEHAND_SESSION or latest here)")
+    p.add_argument("--json", action="store_true", help="emit structured JSON output")
+    vsub = p.add_subparsers(dest="vctx_action")
+    vsub.add_parser("status", help="show L1/L2/L3 virtual page count, tokens, and Spider links")
+    vs = vsub.add_parser("search", help="score virtual pages by Symbol & Keyword Bloom + Spider reliability")
+    vs.add_argument("query", nargs="*", help="keywords, file paths, or code symbols to search")
+    vs.add_argument("--preset", choices=["auto", "strict", "balanced", "deep"], default="auto")
+    vs.add_argument("--budget", type=int, default=0, help="override L1 token budget")
+    vs.add_argument("--limit", type=int, default=10, help="maximum ranked pages to print")
+    vp = vsub.add_parser("spider", help="run Maximum-Reliability Path Spider Bridge with hallucination cutoff")
+    vp.add_argument("query", nargs="*", help="focus query for Spider reliability propagation")
+    vp.add_argument("--preset", choices=["auto", "strict", "balanced", "deep"], default="auto")
+    vp.add_argument("--budget", type=int, default=0, help="override L1 token budget")
+    vp.add_argument("--limit", type=int, default=12, help="maximum ranked pages to print")
+    vi = vsub.add_parser("pagein", help="direct O(1) FNV-64a verified page-in from L3 NVMe/SSD by page_id")
+    vi.add_argument("page_id", type=int, help="1-based virtual page ID to read verbatim")
+    p.set_defaults(func=cmd_vctx)
     p = sub.add_parser("check", help="live check of a provider or sign-in with a tiny agent run")
     p.add_argument("service", nargs="?", choices=[*KEY_SERVICES], help="service preset (e.g. gemini, deepseek)")
     p.add_argument("--provider", default=argparse.SUPPRESS, choices=list(providers.PROVIDERS))

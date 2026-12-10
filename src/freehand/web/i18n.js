@@ -1496,6 +1496,117 @@
     hi: { Clean: "स्वच्छ", Watch: "निगरानी", "Rot risk": "क्षरण जोखिम", noise: "शोर" },
     ar: { Clean: "نظيف", Watch: "مراقبة", "Rot risk": "خطر التدهور", noise: "ضوضاء" },
   };
+  const VCTX_I18N = {
+    zh: {
+      "Spider cutoff": "蛛网可靠性阈值", "Virtual Context (3-Layer)": "三层虚拟上下文",
+      "Auto (Model-aware)": "自动（适配模型）", "Strict (Small <=8B)": "严格（小模型 <=8B）",
+      "Balanced (Frontier)": "均衡（前沿模型）", "Deep (3-hop)": "深度（3 跳探索）",
+      "Stage Reliable Spider Path → L1 GPU": "暂存高可靠蛛网路径 → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "三层虚拟上下文与蛛网链桥接（L3 SSD → L2 C99 → L1 GPU）",
+    },
+    de: {
+      "Spider cutoff": "Spider-Schwellenwert", "Virtual Context (3-Layer)": "Virtueller Kontext (3-Ebenen)",
+      "Auto (Model-aware)": "Auto (Modellabhängig)", "Strict (Small <=8B)": "Strikt (Klein <=8B)",
+      "Balanced (Frontier)": "Ausgewogen (Frontier)", "Deep (3-hop)": "Tief (3-Hop)",
+      "Stage Reliable Spider Path → L1 GPU": "Zuverlässigen Spider-Pfad → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3-Ebenen Virtueller Kontext & Spider-Bridge (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    fr: {
+      "Spider cutoff": "Seuil Spider", "Virtual Context (3-Layer)": "Contexte virtuel (3 couches)",
+      "Auto (Model-aware)": "Auto (adapté au modèle)", "Strict (Small <=8B)": "Strict (Petit <=8B)",
+      "Balanced (Frontier)": "Équilibré (Frontier)", "Deep (3-hop)": "Profond (3 sauts)",
+      "Stage Reliable Spider Path → L1 GPU": "Charger le chemin Spider fiable → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Contexte virtuel 3 couches & Pont Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    es: {
+      "Spider cutoff": "Corte Spider", "Virtual Context (3-Layer)": "Contexto virtual (3 capas)",
+      "Auto (Model-aware)": "Auto (según modelo)", "Strict (Small <=8B)": "Estricto (Pequeño <=8B)",
+      "Balanced (Frontier)": "Equilibrado (Frontier)", "Deep (3-hop)": "Profundo (3 saltos)",
+      "Stage Reliable Spider Path → L1 GPU": "Cargar ruta Spider fiable → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Contexto virtual de 3 capas y Puente Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    it: {
+      "Spider cutoff": "Soglia Spider", "Virtual Context (3-Layer)": "Contesto virtuale (3 livelli)",
+      "Auto (Model-aware)": "Auto (adattivo)", "Strict (Small <=8B)": "Rigoroso (Piccolo <=8B)",
+      "Balanced (Frontier)": "Bilanciato (Frontier)", "Deep (3-hop)": "Profondo (3 salti)",
+      "Stage Reliable Spider Path → L1 GPU": "Prepara percorso Spider affidabile → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Contesto virtuale a 3 livelli e Ponte Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    pt: {
+      "Spider cutoff": "Corte Spider", "Virtual Context (3-Layer)": "Contexto virtual (3 camadas)",
+      "Auto (Model-aware)": "Auto (por modelo)", "Strict (Small <=8B)": "Estrito (Pequeno <=8B)",
+      "Balanced (Frontier)": "Equilibrado (Frontier)", "Deep (3-hop)": "Profundo (3 saltos)",
+      "Stage Reliable Spider Path → L1 GPU": "Carregar caminho Spider confiável → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Contexto virtual em 3 camadas e Ponte Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    nl: {
+      "Spider cutoff": "Spider-drempel", "Virtual Context (3-Layer)": "Virtuele context (3 lagen)",
+      "Auto (Model-aware)": "Auto (modelbewust)", "Strict (Small <=8B)": "Strikt (Klein <=8B)",
+      "Balanced (Frontier)": "Gebalanceerd (Frontier)", "Deep (3-hop)": "Diep (3 stappen)",
+      "Stage Reliable Spider Path → L1 GPU": "Laad betrouwbaar Spider-pad → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3-Laags Virtuele Context & Spider-brug (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    pl: {
+      "Spider cutoff": "Próg Spider", "Virtual Context (3-Layer)": "Wirtualny kontekst (3 warstwy)",
+      "Auto (Model-aware)": "Auto (wg modelu)", "Strict (Small <=8B)": "Ścisły (Mały <=8B)",
+      "Balanced (Frontier)": "Zrównoważony (Frontier)", "Deep (3-hop)": "Głęboki (3 skoki)",
+      "Stage Reliable Spider Path → L1 GPU": "Załaduj niezawodną ścieżkę Spider → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3-Warstwowy Kontekst Wirtualny i Most Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    ro: {
+      "Spider cutoff": "Prag Spider", "Virtual Context (3-Layer)": "Context virtual (3 straturi)",
+      "Auto (Model-aware)": "Auto (adaptat modelului)", "Strict (Small <=8B)": "Strict (Mic <=8B)",
+      "Balanced (Frontier)": "Echilibrat (Frontier)", "Deep (3-hop)": "Adânc (3 pași)",
+      "Stage Reliable Spider Path → L1 GPU": "Încarcă traseul Spider fiabil → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Context virtual în 3 straturi și Punte Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    sv: {
+      "Spider cutoff": "Spider-tröskel", "Virtual Context (3-Layer)": "Virtuell kontext (3 lager)",
+      "Auto (Model-aware)": "Auto (modellanpassad)", "Strict (Small <=8B)": "Strikt (Liten <=8B)",
+      "Balanced (Frontier)": "Balanserad (Frontier)", "Deep (3-hop)": "Djup (3 hopp)",
+      "Stage Reliable Spider Path → L1 GPU": "Ladda tillförlitlig Spider-väg → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3-Lagers Virtuell Kontext & Spider-brygga (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    el: {
+      "Spider cutoff": "Όριο Spider", "Virtual Context (3-Layer)": "Εικονικό πλαίσιο (3 επιπέδων)",
+      "Auto (Model-aware)": "Αυτόματο (ανά μοντέλο)", "Strict (Small <=8B)": "Αυστηρό (Μικρό <=8B)",
+      "Balanced (Frontier)": "Ισορροπημένο (Frontier)", "Deep (3-hop)": "Βαθύ (3 βήματα)",
+      "Stage Reliable Spider Path → L1 GPU": "Φόρτωση αξιόπιστης διαδρομής Spider → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Εικονικό πλαίσιο 3 επιπέδων & Γέφυρα Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    ja: {
+      "Spider cutoff": "Spider 信頼度しきい値", "Virtual Context (3-Layer)": "3層仮想コンテキスト",
+      "Auto (Model-aware)": "自動（モデル最適化）", "Strict (Small <=8B)": "厳格（小型 <=8B）",
+      "Balanced (Frontier)": "バランス（Frontier）", "Deep (3-hop)": "ディープ（3ホップ）",
+      "Stage Reliable Spider Path → L1 GPU": "高信頼 Spider パスを L1 GPU へ配置",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3層仮想コンテキスト＆Spiderチェーンブリッジ（L3 SSD → L2 C99 → L1 GPU）",
+    },
+    id: {
+      "Spider cutoff": "Batas keandalan Spider", "Virtual Context (3-Layer)": "Konteks Virtual (3 Lapisan)",
+      "Auto (Model-aware)": "Otomatis (sesuai model)", "Strict (Small <=8B)": "Ketat (Kecil <=8B)",
+      "Balanced (Frontier)": "Seimbang (Frontier)", "Deep (3-hop)": "Mendalam (3 lompatan)",
+      "Stage Reliable Spider Path → L1 GPU": "Muat Jalur Spider Andal → L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "Konteks Virtual 3 Lapisan & Jembatan Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    hi: {
+      "Spider cutoff": "स्पाइडर विश्वसनीयता सीमा", "Virtual Context (3-Layer)": "3-स्तरीय वर्चुअल संदर्भ",
+      "Auto (Model-aware)": "ऑटो (मॉडल के अनुसार)", "Strict (Small <=8B)": "सख्त (छोटा <=8B)",
+      "Balanced (Frontier)": "संतुलित (Frontier)", "Deep (3-hop)": "गहरा (3-हॉप)",
+      "Stage Reliable Spider Path → L1 GPU": "विश्वसनीय स्पाइडर पथ → L1 GPU में लोड करें",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "3-स्तरीय वर्चुअल संदर्भ और स्पाइडर ब्रिज (L3 SSD → L2 C99 → L1 GPU)",
+    },
+    ar: {
+      "Spider cutoff": "حد موثوقية Spider", "Virtual Context (3-Layer)": "السياق الافتراضي (3 طبقات)",
+      "Auto (Model-aware)": "تلقائي (حسب النموذج)", "Strict (Small <=8B)": "صارم (صغير <=8B)",
+      "Balanced (Frontier)": "متوازن (Frontier)", "Deep (3-hop)": "عميق (3 قفزات)",
+      "Stage Reliable Spider Path → L1 GPU": "تحميل مسار Spider الموثوق ← L1 GPU",
+      "3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)": "السياق الافتراضي ثلاثي الطبقات وجسر Spider (L3 SSD → L2 C99 → L1 GPU)",
+    },
+  };
+  Object.assign(zh, VCTX_I18N.zh);
+  for (const [lc, entries] of Object.entries(VCTX_I18N)) {
+    if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
+  }
   function translateFor(text, lang) {
     if (!text || lang === "en") return null;
     const trimmed = String(text).trim();
