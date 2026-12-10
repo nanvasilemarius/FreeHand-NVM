@@ -1673,6 +1673,10 @@ class Controller:
                     paged_out_items += 1
         if paged_out_items:
             self.agent.save_transcript()
+            from freehand.runtime import ssd_bridge as _ssd_bridge
+            _ssd_bridge.sync_session_blocks(
+                self.dir / ".state", prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
+            )
         return {
             "paged_out_items": paged_out_items,
             "saved_chars": saved_chars,
@@ -1697,6 +1701,11 @@ class Controller:
             raise ControlError(f"Virtual page #{target_id} failed FNV-64a CRC verification or could not be read.")
         self.agent.items[target_id - 2] = restored["message"]
         self.agent.save_transcript()
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        prompt_text = str(getattr(self.agent, "prompt", "") or "")
+        _ssd_bridge.sync_session_blocks(
+            self.dir / ".state", prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
+        )
         return {
             "paged_in_page_id": target_id,
             "vctx": self.vctx_spider_overview(),

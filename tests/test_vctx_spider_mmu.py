@@ -277,3 +277,31 @@ def test_vctx_cli_status_spider_and_pagein(tmp_path: Path, monkeypatch, capsys):
     assert cli.main(["vctx", "pagein", "2"]) == 0
     page_msg = json.loads(capsys.readouterr().out)
     assert "freehand_vctx_solve_reliable_paths" in page_msg["content"]
+
+
+def test_preturn_context_defaults_propagate_to_new_session_and_ui_wiring(tmp_path: Path, monkeypatch):
+    from freehand import session as session_module
+
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "fh_home"))
+    session_module.save_setting("prompt_mode", "compact_agent")
+    session_module.save_setting("spider_preset", "strict")
+    session_module.save_setting("effective_context_pct", 50)
+    session_module.save_setting("cache_ttl", "1h")
+    session_module.save_setting("keep_reasoning_items", False)
+
+    workdir = tmp_path / "proj"
+    workdir.mkdir()
+    cfg = session_module.new_config(workdir, interactive=True)
+    assert cfg["prompt_mode"] == "compact_agent"
+    assert cfg["spider_preset"] == "strict"
+    assert cfg["effective_context_pct"] == 50
+    assert cfg["cache_ttl"] == "1h"
+    assert cfg["keep_reasoning_items"] is False
+
+    # Verify C99 keyword Bloom parity and zero broken api("POST", ...) calls in workbench.js.
+    sample = "src/freehand/runtime/vctx_spider.py round_threshold_v2"
+    assert vctx_spider.compute_keyword_bloom(sample) == vctx_spider.compute_keyword_bloom_py(sample)
+    wb_js = Path("src/freehand/web/workbench.js").read_text(encoding="utf-8")
+    assert 'api("POST"' not in wb_js
+    assert 'context: "context"' in wb_js
+

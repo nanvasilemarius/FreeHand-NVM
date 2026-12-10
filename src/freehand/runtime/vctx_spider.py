@@ -198,8 +198,9 @@ def compute_symbol_bloom(text: str) -> int:
 
 
 def compute_keyword_bloom(text: str) -> int:
-    """Compute 64-bit keyword Bloom matching freehand_vctx_keyword_bloom_u64()."""
-    return compute_keyword_bloom_py(text)
+    """Compute 64-bit keyword Bloom via compiled C99 ABI when loaded, else pure-Python fallback."""
+    native_val = native_core.compute_keyword_bloom_native(text)
+    return native_val if native_val is not None else compute_keyword_bloom_py(text)
 
 
 def _bloom_overlap_q15(left: int, right: int) -> int:
@@ -608,10 +609,11 @@ def sync_virtual_pages(
             flags |= FLAG_USER_PINNED
         if role == "tool" and token_est >= micro_threshold:
             flags |= FLAG_MICRO_OFFLOADED
-        if idx >= max(0, total_msgs - int(preset["keep_recent_turns"])):
-            flags |= FLAG_L1_GPU
-        else:
+        is_stub = ("[L3 SSD page #" in text_body) or ("[SSD block #" in text_body)
+        if is_stub:
             flags |= FLAG_PAGED_OUT
+        else:
+            flags |= FLAG_L1_GPU
 
         prev = by_hash.get(content_hash)
         if prev is not None and int(prev.get("payload_bytes_u32", 0)) == len(canonical_bytes):

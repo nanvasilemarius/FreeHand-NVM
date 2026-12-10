@@ -33,7 +33,7 @@
   const filesAt = new Map();                          // the Files list's folder and options, per conversation
   // pages of the settings window (the workbench draws them there) and the settings tab each is on
   const settingsTab = { workspaces: "workspaces", usage: "usage", trash: "trash",
-    skills: "skills", appearance: "appearance", health: "about", compaction: "context", shortcuts: "shortcuts" };
+    skills: "skills", appearance: "appearance", health: "about", compaction: "context", context: "context", shortcuts: "shortcuts" };
   const button = (text, run, cls = "") => {
     const node = el("button", "btn " + cls, text);
     node.type = "button";
@@ -1257,8 +1257,59 @@
       const breakdownSlot = el("div", "context-breakdown-slot");
       const renderBreakdown = async () => {
         if (!sid) {
-          breakdownSlot.replaceChildren(el("div", "card empty",
-            tr("Open a conversation to inspect its live context window breakdown.", "打开会话即可查看实时上下文窗口占用明细。")));
+          try {
+            const pre = await request("context-preview", view.next?.model ? { model: view.next.model } : {});
+            if (!active(body)) return;
+            const bd = pre.breakdown || {};
+            const vc = bd.vctx || {};
+            const win = Number(bd.window_tokens) || 0;
+            const used = Number(bd.used_tokens) || 0;
+            const pct = Number(bd.used_percent) || 0;
+            const summary = el("div", "ctx-grid");
+            const stat = (lbl, val) => {
+              const box = el("div", "ctx-stat");
+              box.append(el("span", "", lbl), el("b", "", val));
+              return box;
+            };
+            summary.append(
+              stat(tr("Used / Window", "已用 / 窗口"), win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`),
+              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 3}`),
+              stat("Virtual Context (3-Layer)", `${vc.hardware_tier || "adaptive"} · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`),
+              stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`),
+              stat(tr("Tools", "工具"), `${(bd.tool_calls_tokens || 0).toLocaleString()}`),
+              stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—"),
+            );
+            const saveDefault = async (key, value) => {
+              await post("context-defaults", { key, value });
+              window.freehandContextPopover?.refresh(true);
+              renderBreakdown();
+            };
+            const modeSel = select([["agentic_full", "Agentic Full"], ["compact_agent", "Compact Agent (~140t)"], ["direct_chat", "Direct Chat (0-tool)"]],
+              String(bd.prompt_mode || "agentic_full"), (v) => guard(() => saveDefault("prompt_mode", v))());
+            const spiderSel = select([["auto", "Auto (Model-aware)"], ["strict", "Strict (Small <=8B)"], ["balanced", "Balanced (Frontier)"], ["deep", "Deep (3-hop)"]],
+              String(bd.spider_preset || "auto"), (v) => guard(() => saveDefault("spider_preset", v))());
+            const capSel = select([["100", "100% Full"], ["50", "50% Focused"], ["40", "40% Low-rot"], ["25", "25% Ultra-sharp"]],
+              String(bd.effective_cap_pct || 100), (v) => guard(() => saveDefault("effective_context_pct", Number(v)))());
+            const ttlSel = select([["5m", "5 min (1.25x write)"], ["1h", "1 hour (2.0x write)"]],
+              String(bd.cache_ttl || "5m"), (v) => guard(() => saveDefault("cache_ttl", v))());
+            const panel = el("div", "ctx-panel");
+            panel.append(
+              heading(tr("Pre-turn baseline & 3-Layer Virtual Context defaults", "首轮基线与三层虚拟上下文默认设置"),
+                button(tr("Refresh", "刷新"), () => renderBreakdown(), "quiet-btn")),
+              summary,
+              card("Prompt mode", "Applied to Turn 1 of every new conversation.", modeSel),
+              card("Spider cutoff", "Maximum-Reliability Path cutoff for 3-Layer Virtual Context (L3 SSD → L2 C99 → L1 GPU).", spiderSel),
+              card("Effective cap", "Target active window cap to limit Context Rot.", capSel),
+              card("Cache TTL", "Prompt prefix cache lifetime.", ttlSel),
+              card("Preserve thinking in prefix", "Keep reasoning blocks in the sent prefix for KV reuse.",
+                toggle(bd.preserve_thinking !== false, (on) => guard(() => saveDefault("keep_reasoning_items", on))(), "Preserve thinking in prefix")),
+              text(tr("Start a conversation to inspect live virtual pages, Spider links, and 1-click L3 SSD Page-In.",
+                "开始对话后即可查看实时虚拟页、蛛网连接与一键 L3 SSD 页面加载。")),
+            );
+            breakdownSlot.replaceChildren(panel);
+          } catch (err) {
+            if (active(body)) breakdownSlot.replaceChildren(text(err.message, "wb-error"));
+          }
           return;
         }
         try {
@@ -1325,6 +1376,7 @@
               ? tr(`Masked ${res.masked_items} observations (${res.saved_chars.toLocaleString()} chars freed)`,
                 `已遮蔽 ${res.masked_items} 条输出（释放 ${res.saved_chars.toLocaleString()} 字符）`)
               : tr("No older verbose observations to mask.", "没有可遮蔽的历史冗长输出。"));
+            window.freehandContextPopover?.refresh(true);
             renderBreakdown();
           }, "quiet-btn");
           const pruneBtn = button(tr("Prune bulky tool outputs", "裁剪冗长工具输出"), async () => {
@@ -1336,6 +1388,7 @@
               ? tr(`Pruned ${res.pruned_items} outputs (${res.saved_chars.toLocaleString()} chars saved)`,
                 `已裁剪 ${res.pruned_items} 条输出（释放 ${res.saved_chars.toLocaleString()} 字符）`)
               : tr("No bulky historical tool outputs found.", "没有需要裁剪的冗长历史输出。"));
+            window.freehandContextPopover?.refresh(true);
             renderBreakdown();
           }, "quiet-btn");
           const handoffBtn = button(tr("Copy handoff brief", "复制交接摘要"), async () => {
@@ -1550,6 +1603,7 @@
                 toast(res.paged_out_items
                   ? `Spider Bridge staged ${res.staged_page_ids?.length || 0} reliable pages · paged out ${res.paged_out_items} (${saved}% saved · ${pruned} weak links pruned).`
                   : `All ${res.report?.total_pages || 0} virtual pages fit inside L1 budget (${pruned} weak links pruned).`);
+                window.freehandContextPopover?.refresh(true);
                 renderBreakdown();
               }, "ink");
               stageSpiderBtn.title = "Run C99 Q15 Maximum-Reliability Path search, prune weak hallucination edges below cutoff, stage reliable causal branches to L1, and page out the rest to L3 NVMe/SSD.";
@@ -3320,13 +3374,20 @@
       if (!view.session) {
         await post("context-defaults", { key, value });
         await refresh(true);
+        if (settingsHost?.isConnected && settingsHost.closest("dialog")?.open && settingsKey === "compaction") {
+          render("compaction", settingsHost);
+        }
         return;
       }
       if (warnOnHot && lastData?.breakdown?.cache_state === "hot") {
         toast("Heads up: changing prompt or thinking settings while HOT invalidates the active GPU prefix cache.");
       }
-      await api("POST", `/api/sessions/${view.session}/config`, { key, value });
+      const res = await api(`/api/sessions/${view.session}/config`, { key, value });
+      if (res?.state) setState(res.state);
       await refresh(true);
+      if (settingsHost?.isConnected && settingsHost.closest("dialog")?.open && settingsKey === "compaction") {
+        render("compaction", settingsHost);
+      }
     };
     const drawPopover = (data) => {
       if (!data?.breakdown) return;
@@ -3344,7 +3405,7 @@
       const engineBadge = el("span", `ctx-badge ctx-has-tip ${bd.core_engine === "c99-native" ? "native" : ""}`,
         engineLabel);
       engineBadge.title = bd.core_engine === "c99-native"
-        ? "Powered by compiled ISO C99 shared library (freehand_core.dll) via ABI v1."
+        ? `Powered by compiled ISO C99 shared library (freehand_core.dll) via ABI v${bd.core_abi_version || 3} (MISRA-C:2023 + BSS canaries).`
         : "Running in pure-Python standard-library fallback mode.";
       const rotBadge = el("span", `ctx-badge ctx-has-tip rot-${rot}`,
         `${rotText} · ${bd.noise_ratio_pct ?? 0}% noise`);
@@ -3536,14 +3597,14 @@
         if (res.context) { lastData = res.context; drawPill(res.context); drawPopover(res.context); }
       });
       btnPrune.title = "Truncate oversized older tool outputs above 4,000 characters while keeping the last 4 turns intact.";
-      const btnSettings = button("SSD Block Grid…", () => { closePopover(); open("context"); });
-      btnSettings.title = "Open Settings → Context for the clickable SSD Block Grid (#1..#N), per-block restore, handoff brief, and compaction settings.";
+      const btnSettings = button("SSD Block Grid…", () => { closePopover(); open("compaction"); });
+      btnSettings.title = "Open Settings → Context for the clickable 3-Layer Virtual Context & SSD Block Grid (#1..#N), per-page L3 restore, handoff brief, and compaction settings.";
       actions.append(btnBridge, btnMask, btnPrune, btnSettings);
 
       if (!sid) {
         const preNote = el("div", "ctx-pop-note",
-          "Pre-turn baseline: choose Prompt mode, Effective cap, and Cache TTL before Turn 1.");
-        const openCtx = button("Context settings…", () => { closePopover(); open("context"); });
+          "Pre-turn baseline: choose Prompt mode, Spider cutoff, Effective cap, and Cache TTL before Turn 1.");
+        const openCtx = button("Context settings…", () => { closePopover(); open("compaction"); });
         popover.replaceChildren(
           head, meter, bar, grid, capRow, modeRow, spiderRow,
           el("div", "ctx-pop-sep"),

@@ -497,11 +497,14 @@ static freehand_status_t freehand_dispatch_invoke_rpc(
     if (freehand_is_text_equal(action_name, "listFonts", 64u)) {
         return freehand_handle_list_fonts_rpc(request_id, response_out, response_capacity);
     }
+    if (freehand_is_text_equal(action_name, "setShortcuts", 64u)) {
+        return freehand_build_bridge_reply_json(request_id, "ok", false, response_out, response_capacity);
+    }
     if (freehand_is_text_equal(action_name, "checkUpdates", 64u)) {
-        (void)freehand_platform_open_external_url("https://github.com/microsoft/FreeHand/releases");
+        (void)freehand_platform_open_external_url("https://github.com/nanvasilemarius/FreeHand-NVM/releases");
         return freehand_build_bridge_reply_json(
             request_id,
-            "Opened FreeHand releases page in your browser.",
+            "Opened FreeHand-NVM releases page in your browser.",
             false,
             response_out,
             response_capacity
