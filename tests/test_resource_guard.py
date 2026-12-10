@@ -199,6 +199,7 @@ def test_compaction_summary_caps_effort_and_preserves_session_title(tmp_path):
     sdir.mkdir()
     (sdir / "transcript.json").write_text(json.dumps([
         {"role": "user", "content": compaction.PREFIX + "## Goal\nOld summary" + compaction.SUFFIX},
+        {"role": "user", "content": "[harness] turn 3 | context 5,884 / 262,144 tokens"},
         {"role": "user", "content": "Build the Python stats chart"},
     ]), encoding="utf-8")
     assert session.first_user_text(sdir) == "Build the Python stats chart"

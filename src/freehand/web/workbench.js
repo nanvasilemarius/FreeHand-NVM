@@ -1810,6 +1810,8 @@
               vctxHost.replaceChildren(
                 heading("3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)"),
                 flow,
+                text(tr("Tiles stay in L1 GPU while under 75% of L1 budget to preserve HOT KV cache. Click tiles to pin/restore; click Stage to offload unselected bulky pages to L3 SSD.",
+                  "在 L1 预算低于 75% 时页面保留在 L1 GPU 以维持 HOT KV 缓存。点击卡片可固定或从 L3 恢复；点击 Stage 可将未选中的大块页面卸载到 L3 SSD。"), "lede"),
                 gridBox,
                 ctrlRow,
               );
@@ -1905,7 +1907,45 @@
               "从 0.5B–1B 超小模型到多卡 Spark 与 1M–2M 前沿大模型选择校准模板。"), tplRow)] : []),
           overrides.wrap);
         const tuning = el("div", "settings-block");
+        const activeWindow = Number(view.state?.context_window || data.values?.context_window || 32768) || 32768;
+        const warnBanner = el("div", "ctx-guard-warn");
+        warnBanner.hidden = true;
+        const updateCompactionWarnings = () => {
+          const msgs = [];
+          const thrRaw = threshold.value.trim();
+          const thr = thrRaw ? Number(thrRaw) : 0;
+          const resv = Number(reserve.value || 0);
+          const rec = Number(recent.value || 0);
+          const effStart = thr > 0 ? thr : Math.max(1, activeWindow - resv);
+          if (enabled && thr > 0 && thr < Math.min(4096, Math.round(activeWindow * 0.25))) {
+            msgs.push(`Start at (${thr.toLocaleString()} tok) is very low for a ${activeWindow.toLocaleString()}-token window — compaction will fire almost every turn and slow down responses. Leave empty (Auto) or set >= ${Math.round(activeWindow * 0.7).toLocaleString()}.`);
+          }
+          if (enabled && rec > 0 && rec >= effStart) {
+            msgs.push(`Keep recent (${rec.toLocaleString()} tok) is >= Start at (${effStart.toLocaleString()} tok), which causes repeated compaction loops. Set Keep recent <= ${Math.round(effStart * 0.4).toLocaleString()} tokens.`);
+          }
+          if (enabled && resv > 0 && (resv < 1024 || resv >= Math.round(activeWindow * 0.5))) {
+            msgs.push(`Headroom (${resv.toLocaleString()} tok) is unusual for a ${activeWindow.toLocaleString()}-token window (recommended: ${Math.max(2048, Math.min(16384, Math.round(activeWindow * 0.2))).toLocaleString()} tok).`);
+          }
+          if (msgs.length) {
+            warnBanner.textContent = "⚠ " + msgs.join(" ");
+            warnBanner.hidden = false;
+          } else {
+            warnBanner.textContent = "";
+            warnBanner.hidden = true;
+          }
+        };
+        for (const inp of [threshold, reserve, recent]) inp.addEventListener("input", updateCompactionWarnings);
+        const autoFitBtn = button(tr("Auto-fit to window", "按窗口自动校准"), () => {
+          const recReserve = Math.max(2048, Math.min(16384, Math.round(activeWindow * 0.2)));
+          const recRecent = Math.max(2048, Math.min(20000, Math.round(activeWindow * 0.25)));
+          threshold.value = "";
+          reserve.value = String(recReserve);
+          recent.value = String(recRecent);
+          updateCompactionWarnings();
+          toast(`Calibrated for ${activeWindow.toLocaleString()}-token window (Start: Auto, Headroom: ${recReserve.toLocaleString()}, Keep recent: ${recRecent.toLocaleString()}). Click Save to apply.`);
+        }, "quiet-btn");
         tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
+          warnBanner,
           card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
             "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
@@ -1913,6 +1953,7 @@
           card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
             unit(recent, "tokens")));
         tuning.hidden = !enabled;
+        updateCompactionWarnings();
         const target = select([["defaults", tr("New conversations", "新会话")],
           ...(sid ? [["current", tr("This conversation and new ones", "当前会话及新会话")]] : [])], scope,
         (v) => { scope = v; draw(); });
@@ -1941,12 +1982,12 @@
           card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
             + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
             + "上下文。开启：上下文将满时总结较早消息，并归档原文。"), toggle(enabled, (on) => {
-            enabled = on; tuning.hidden = !on;
+            enabled = on; tuning.hidden = !on; updateCompactionWarnings();
           }, tr("Summarize automatically", "自动压缩"))),
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
           tuning,
           overrideBox,
-          actions("", save),
+          actions("", autoFitBtn, save),
           text(tr("A summary loses detail and costs tokens of its own. A start above the window, less the headroom, "
             + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
       };

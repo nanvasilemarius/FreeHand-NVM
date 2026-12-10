@@ -788,7 +788,8 @@ def first_user_text(d: Path) -> str:
             else:
                 text = ""
             text = text.rsplit("</context>", 1)[-1].strip()
-            if text.startswith("The conversation history before this point was compacted"):
+            if (text.startswith("The conversation history before this point was compacted")
+                    or text.startswith("[harness]")):
                 continue
             return clip_title(text.splitlines()[0]) if text else ""
     return ""

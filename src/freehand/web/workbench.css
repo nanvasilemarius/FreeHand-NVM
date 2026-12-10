@@ -560,3 +560,4 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .raw-tokens-wrap { border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--bg) 92%, var(--surface)); overflow: hidden; margin: 4px 0; }
 .raw-tokens-head { padding: 5px 10px; font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); }
 .raw-tokens-body { margin: 0; padding: 10px 12px; max-height: 520px; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.48; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+.ctx-guard-warn { margin: 6px 0 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, #f59e0b 55%, var(--line)); background: color-mix(in srgb, #f59e0b 12%, var(--surface)); color: var(--ink); font-size: 12.5px; line-height: 1.45; }
