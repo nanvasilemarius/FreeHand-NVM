@@ -91,8 +91,15 @@ fi
 if [ -n "$WEBKIT_PKG" ]; then
   APP_BIN="$DIST_DIR/freehand-desktop"
   echo "[STEP 3/3] Compiling and launching Linux native GTK3/$WEBKIT_PKG shell..."
+  CORE_OBJS=()
+  for src in "${CORE_SOURCES[@]}"; do
+    obj="$BUILD_DIR/$(basename "$src" .c).o"
+    "$CC_BIN" "${STRICT_FLAGS[@]}" -c "$src" -o "$obj"
+    CORE_OBJS+=("$obj")
+  done
   # shellcheck disable=SC2046
-  "$CC_BIN" "${STRICT_FLAGS[@]}" "${CORE_SOURCES[@]}" "$NATIVE_DIR/platform/linux/freehand_linux_main.c" \
+  "$CC_BIN" -std=c99 -O2 -Wall -Wextra -I"$NATIVE_DIR/core" "${CORE_OBJS[@]}" \
+    "$NATIVE_DIR/platform/linux/freehand_linux_main.c" \
     $(pkg-config --cflags --libs gtk+-3.0 "$WEBKIT_PKG") -o "$APP_BIN"
   exec "$APP_BIN"
 else

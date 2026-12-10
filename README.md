@@ -35,7 +35,7 @@ families, it scored highest and cost least in every setting we ran, and it was f
 **Use it with a frontier model.** Freehand leaves the decisions to the model, so it pays off when the model can make
 them well: with weaker models, traditional harnesses still do better ([Results](#results)).
 
-[Quick start](#quick-start) · [Paper](https://arxiv.org/abs/2612.02442) · [Usage](docs/usage.md) · [Gateways](docs/gateway.md) ·
+[Downloads](#pre-built-downloads-with-sha-384--sha-256-verification) · [Quick start](#quick-start) · [Paper](https://arxiv.org/abs/2612.02442) · [Usage](docs/usage.md) · [Gateways](docs/gateway.md) ·
 [Benchmarks](docs/benchmarks.md) · [Security](docs/security.md) · [Changelog](CHANGELOG.md)
 
 > Alpha. **Freehand has no sandbox:** the model's commands run with your permissions and nothing asks first. Use a
@@ -67,7 +67,23 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 
 Supported platforms: **Windows 10/11 (native C99 + WebView2 desktop app & CLI/Web), macOS, and Linux** (plus WSL2).
 
-### 1-Click Safeguarded Build & Run (Recommended for this Fork)
+### Pre-Built Downloads (with SHA-384 & SHA-256 Verification)
+
+Download the pre-built native ISO C99 release for your operating system from **[GitHub Releases (Latest)](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest)**:
+
+| Platform | Direct Download (v0.1.6) | Included Binaries |
+|---|---|---|
+| **Windows 10/11 (x64)** | [FreeHand-NVM-v0.1.6-windows-x64.zip](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest/download/FreeHand-NVM-v0.1.6-windows-x64.zip) | `Freehand.exe` (Win32 + WebView2), `freehand_core.dll` (ABI v1), `Build-and-Run-Windows.bat` |
+| **Linux (x64)** | [FreeHand-NVM-v0.1.6-linux-x64.tar.gz](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest/download/FreeHand-NVM-v0.1.6-linux-x64.tar.gz) | `freehand-desktop` (GTK3 + WebKitGTK), `libfreehand_core.so` (ABI v1), `build-and-run-linux.sh` |
+| **macOS Universal (Apple Silicon + Intel)** | [FreeHand-NVM-v0.1.6-macos-universal.tar.gz](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest/download/FreeHand-NVM-v0.1.6-macos-universal.tar.gz) | `freehand-macos` (Cocoa + WKWebView), `libfreehand_core.dylib` (ABI v1), `build-and-run-macos.command` |
+| **Integrity Checksums (All Platforms)** | [SHA384SUMS.txt](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest/download/SHA384SUMS.txt) · [SHA256SUMS.txt](https://github.com/nanvasilemarius/FreeHand-NVM/releases/latest/download/SHA256SUMS.txt) | Combined CNSA 2.0 SHA-384 & SHA-256 verification manifests |
+
+Verify your download before running:
+- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA384 .\FreeHand-NVM-v0.1.6-windows-x64.zip`
+- **Linux:** `sha384sum -c --ignore-missing SHA384SUMS.txt`
+- **macOS:** `shasum -a 384 -c --ignore-missing SHA384SUMS.txt`
+
+### 1-Click Safeguarded Build & Run (From Source)
 
 Each launcher verifies your compiler & Python 3.10+ toolchain, compiles the ISO C99 core shared library (`freehand_core.dll` / `.so` / `.dylib`) + native shell, executes the C99 unit tests, verifies SHA-384 binary checksums, confirms Python ABI binding (`c99-native`), and refuses to launch if any safeguard fails:
 

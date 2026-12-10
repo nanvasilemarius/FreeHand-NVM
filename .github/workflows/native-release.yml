@@ -1,0 +1,314 @@
+name: Cross-Platform Native C99 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.6)"
+        required: true
+        default: "v0.1.6"
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (C99 + WebView2)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Install test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest prompt_toolkit rich "anthropic>=1.13,<2"
+
+      - name: Compile ISO C99 DLL + Windows Shell & run C99 unit tests
+        shell: pwsh
+        run: |
+          $env:Path = "D:\a\_temp\msys64\ucrt64\bin;C:\msys64\ucrt64\bin;" + $env:Path
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/native/build.ps1 -Test
+
+      - name: Verify Python C99 ABI binding & pytest
+        shell: pwsh
+        run: |
+          python -I -c "import sys; sys.path.insert(0, 'src/freehand/runtime'); import native_core; assert native_core.engine_name() == 'c99-native', native_core.engine_name(); print('OK', native_core.native_library_path())"
+          $env:PYTHONPATH = "src;tests"
+          python -m pytest -q tests/test_native_core_binding.py tests/test_cache_stack_and_token_opt.py
+
+      - name: Package Windows x64 archive with SHA-256 & SHA-384
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $Stage = Join-Path $env:RUNNER_TEMP "pkg-windows-x64"
+          $Out = Join-Path $env:RUNNER_TEMP "release-windows-x64"
+          New-Item -ItemType Directory -Force -Path $Stage, $Out | Out-Null
+          Copy-Item "desktop/native/dist/Freehand.exe" $Stage
+          Copy-Item "desktop/native/dist/freehand_core.dll" $Stage
+          Copy-Item "Build-and-Run-Windows.bat" $Stage
+          Copy-Item "LICENSE", "README.md" $Stage
+          $Files = @("Freehand.exe", "freehand_core.dll")
+          $Sha256 = foreach ($f in $Files) { "$((Get-FileHash -Algorithm SHA256 (Join-Path $Stage $f)).Hash.ToLowerInvariant())  $f" }
+          $Sha384 = foreach ($f in $Files) { "$((Get-FileHash -Algorithm SHA384 (Join-Path $Stage $f)).Hash.ToLowerInvariant())  $f" }
+          $Sha256 | Set-Content -Encoding ascii (Join-Path $Stage "SHA256SUMS-windows-x64.txt")
+          $Sha384 | Set-Content -Encoding ascii (Join-Path $Stage "SHA384SUMS-windows-x64.txt")
+          $ZipName = "FreeHand-NVM-$($env:TAG)-windows-x64.zip"
+          Compress-Archive -Path "$Stage\*" -DestinationPath (Join-Path $Out $ZipName) -Force
+          Copy-Item "desktop/native/dist/freehand_core.dll" (Join-Path $Out "freehand_core-$($env:TAG)-windows-x64.dll")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: ${{ runner.temp }}/release-windows-x64/*
+
+  build-linux:
+    name: Build Linux x64 (C99 + GTK3/WebKitGTK)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install C99 & GTK3/WebKitGTK build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pytest prompt_toolkit rich "anthropic>=1.13,<2"
+
+      - name: Compile ISO C99 shared library, unit tests, and GTK3/WebKitGTK shell
+        run: |
+          set -euo pipefail
+          NATIVE_DIR="desktop/native"
+          mkdir -p "$NATIVE_DIR/build" "$NATIVE_DIR/dist"
+          CORE_SRCS=(
+            "$NATIVE_DIR/core/freehand_safe_memory.c"
+            "$NATIVE_DIR/core/freehand_bridge_protocol.c"
+            "$NATIVE_DIR/core/freehand_context_budget.c"
+            "$NATIVE_DIR/core/freehand_usage_guard.c"
+            "$NATIVE_DIR/core/freehand_cache_stack.c"
+            "$NATIVE_DIR/core/freehand_terminal_cleaner.c"
+            "$NATIVE_DIR/core/freehand_offline_stack.c"
+            "$NATIVE_DIR/core/freehand_native_abi.c"
+          )
+          STRICT_FLAGS=(
+            -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow
+            -Wconversion -Wstrict-prototypes -Wmissing-prototypes -Werror=vla
+            -fstack-protector-strong -I"$NATIVE_DIR/core"
+          )
+          gcc "${STRICT_FLAGS[@]}" -fPIC -DFREEHAND_BUILD_SHARED=1 -shared "${CORE_SRCS[@]}" -o "$NATIVE_DIR/dist/libfreehand_core.so"
+          gcc "${STRICT_FLAGS[@]}" "${CORE_SRCS[@]}" "$NATIVE_DIR/tests/test_freehand_native_core.c" -o "$NATIVE_DIR/build/test_freehand_native_core"
+          "$NATIVE_DIR/build/test_freehand_native_core"
+          CORE_OBJS=()
+          for src in "${CORE_SRCS[@]}"; do
+            obj="$NATIVE_DIR/build/$(basename "$src" .c).o"
+            gcc "${STRICT_FLAGS[@]}" -c "$src" -o "$obj"
+            CORE_OBJS+=("$obj")
+          done
+          gcc -std=c99 -O2 -Wall -Wextra -I"$NATIVE_DIR/core" "${CORE_OBJS[@]}" \
+            "$NATIVE_DIR/platform/linux/freehand_linux_main.c" \
+            $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1) \
+            -o "$NATIVE_DIR/dist/freehand-desktop"
+
+      - name: Verify Python C99 ABI binding & pytest
+        run: |
+          python3 -I -c "import sys; sys.path.insert(0, 'src/freehand/runtime'); import native_core; assert native_core.engine_name() == 'c99-native', native_core.engine_name(); print('OK', native_core.native_library_path())"
+          PYTHONPATH="src:tests" python3 -m pytest -q tests/test_native_core_binding.py tests/test_cache_stack_and_token_opt.py
+
+      - name: Package Linux x64 archive with SHA-256 & SHA-384
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/pkg-linux-x64"
+          OUT="${RUNNER_TEMP}/release-linux-x64"
+          mkdir -p "$STAGE" "$OUT"
+          cp desktop/native/dist/freehand-desktop "$STAGE/"
+          cp desktop/native/dist/libfreehand_core.so "$STAGE/"
+          cp build-and-run-linux.sh LICENSE README.md "$STAGE/"
+          chmod +x "$STAGE/freehand-desktop" "$STAGE/build-and-run-linux.sh"
+          (cd "$STAGE" && sha256sum freehand-desktop libfreehand_core.so > SHA256SUMS-linux-x64.txt)
+          (cd "$STAGE" && sha384sum freehand-desktop libfreehand_core.so > SHA384SUMS-linux-x64.txt)
+          tar -czf "$OUT/FreeHand-NVM-${TAG}-linux-x64.tar.gz" -C "$STAGE" .
+          cp desktop/native/dist/libfreehand_core.so "$OUT/libfreehand_core-${TAG}-linux-x64.so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: ${{ runner.temp }}/release-linux-x64/*
+
+  build-macos:
+    name: Build macOS Universal arm64+x86_64 (C99 + WKWebView)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pytest prompt_toolkit rich "anthropic>=1.13,<2"
+
+      - name: Compile Universal ISO C99 dylib, unit tests, and Cocoa/WKWebView shell
+        run: |
+          set -euo pipefail
+          NATIVE_DIR="desktop/native"
+          mkdir -p "$NATIVE_DIR/build" "$NATIVE_DIR/dist"
+          CORE_SRCS=(
+            "$NATIVE_DIR/core/freehand_safe_memory.c"
+            "$NATIVE_DIR/core/freehand_bridge_protocol.c"
+            "$NATIVE_DIR/core/freehand_context_budget.c"
+            "$NATIVE_DIR/core/freehand_usage_guard.c"
+            "$NATIVE_DIR/core/freehand_cache_stack.c"
+            "$NATIVE_DIR/core/freehand_terminal_cleaner.c"
+            "$NATIVE_DIR/core/freehand_offline_stack.c"
+            "$NATIVE_DIR/core/freehand_native_abi.c"
+          )
+          STRICT_FLAGS=(
+            -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow
+            -Wconversion -Wstrict-prototypes -Wmissing-prototypes -Werror=vla
+            -fstack-protector-strong -I"$NATIVE_DIR/core"
+          )
+          clang "${STRICT_FLAGS[@]}" -arch arm64 -arch x86_64 -fPIC -DFREEHAND_BUILD_SHARED=1 -dynamiclib \
+            "${CORE_SRCS[@]}" -o "$NATIVE_DIR/dist/libfreehand_core.dylib"
+          clang "${STRICT_FLAGS[@]}" "${CORE_SRCS[@]}" "$NATIVE_DIR/tests/test_freehand_native_core.c" \
+            -o "$NATIVE_DIR/build/test_freehand_native_core"
+          "$NATIVE_DIR/build/test_freehand_native_core"
+          clang -O2 -arch arm64 -arch x86_64 -fobjc-arc -I"$NATIVE_DIR/core" "${CORE_SRCS[@]}" \
+            "$NATIVE_DIR/platform/macos/freehand_macos_main.m" \
+            -framework Cocoa -framework WebKit -o "$NATIVE_DIR/dist/freehand-macos"
+          lipo -info "$NATIVE_DIR/dist/libfreehand_core.dylib" "$NATIVE_DIR/dist/freehand-macos"
+
+      - name: Verify Python C99 ABI binding & pytest
+        run: |
+          python3 -I -c "import sys; sys.path.insert(0, 'src/freehand/runtime'); import native_core; assert native_core.engine_name() == 'c99-native', native_core.engine_name(); print('OK', native_core.native_library_path())"
+          PYTHONPATH="src:tests" python3 -m pytest -q tests/test_native_core_binding.py tests/test_cache_stack_and_token_opt.py
+
+      - name: Package macOS Universal archive with SHA-256 & SHA-384
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/pkg-macos-universal"
+          OUT="${RUNNER_TEMP}/release-macos-universal"
+          mkdir -p "$STAGE" "$OUT"
+          cp desktop/native/dist/freehand-macos "$STAGE/"
+          cp desktop/native/dist/libfreehand_core.dylib "$STAGE/"
+          cp build-and-run-macos.command LICENSE README.md "$STAGE/"
+          chmod +x "$STAGE/freehand-macos" "$STAGE/build-and-run-macos.command"
+          (cd "$STAGE" && shasum -a 256 freehand-macos libfreehand_core.dylib > SHA256SUMS-macos-universal.txt)
+          (cd "$STAGE" && shasum -a 384 freehand-macos libfreehand_core.dylib > SHA384SUMS-macos-universal.txt)
+          tar -czf "$OUT/FreeHand-NVM-${TAG}-macos-universal.tar.gz" -C "$STAGE" .
+          cp desktop/native/dist/libfreehand_core.dylib "$OUT/libfreehand_core-${TAG}-macos-universal.dylib"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
+          path: ${{ runner.temp }}/release-macos-universal/*
+
+  publish-release:
+    name: Generate Combined SHA-256/SHA-384 & Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify combined SHA-256 & SHA-384 manifests
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum * > ../SHA256SUMS.txt
+          sha384sum * > ../SHA384SUMS.txt
+          mv ../SHA256SUMS.txt ../SHA384SUMS.txt .
+          sha256sum -c SHA256SUMS.txt
+          sha384sum -c SHA384SUMS.txt
+          echo "=== SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+          echo "=== SHA384SUMS.txt ==="
+          cat SHA384SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## FreeHand-NVM ${{ inputs.tag }} (Modified Edition by Nan Vasile-Marius)
+
+          Cross-platform native **ISO C99** release built cleanly from source on GitHub Actions (`windows-latest`, `ubuntu-24.04`, `macos-15`) with all C99 unit tests and Python `c99-native` ABI v1 binding checks verified.
+
+          ### Platform Downloads
+          | Platform | Archive | Contents |
+          |---|---|---|
+          | **Windows 10/11 (x64)** | `FreeHand-NVM-${{ inputs.tag }}-windows-x64.zip` | `Freehand.exe` (Win32 + WebView2), `freehand_core.dll` (ABI v1), `Build-and-Run-Windows.bat`, per-binary SHA-256/SHA-384 |
+          | **Linux (x64)** | `FreeHand-NVM-${{ inputs.tag }}-linux-x64.tar.gz` | `freehand-desktop` (GTK3 + WebKitGTK 4.1), `libfreehand_core.so` (ABI v1), `build-and-run-linux.sh`, per-binary SHA-256/SHA-384 |
+          | **macOS Universal (Apple Silicon + Intel)** | `FreeHand-NVM-${{ inputs.tag }}-macos-universal.tar.gz` | `freehand-macos` (Cocoa + WKWebView), `libfreehand_core.dylib` (ABI v1), `build-and-run-macos.command`, per-binary SHA-256/SHA-384 |
+
+          ### Verify Download Integrity (SHA-384 & SHA-256)
+          Download `SHA384SUMS.txt` (CNSA 2.0) or `SHA256SUMS.txt` alongside your archive:
+
+          **Windows (PowerShell):**
+          ```powershell
+          Get-FileHash -Algorithm SHA384 .\FreeHand-NVM-${{ inputs.tag }}-windows-x64.zip
+          Get-Content .\SHA384SUMS.txt
+          ```
+
+          **Linux:**
+          ```bash
+          sha384sum -c --ignore-missing SHA384SUMS.txt
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          ```
+
+          **macOS:**
+          ```bash
+          shasum -a 384 -c --ignore-missing SHA384SUMS.txt
+          shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+          ```
+          EOF
+          sed -i "s/\${{ inputs.tag }}/${TAG}/g" release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            FLAGS=()
+            if [ "$PRERELEASE" = "true" ]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" release-assets/* \
+              --title "FreeHand-NVM ${TAG} (Windows, Linux, macOS Native C99)" \
+              --notes-file release-notes.md \
+              "${FLAGS[@]}"
+          fi

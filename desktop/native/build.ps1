@@ -71,6 +71,9 @@ try {
 $Hash = (Get-FileHash -Algorithm SHA384 -Path $OutExe).Hash.ToLowerInvariant()
 $DllHash = (Get-FileHash -Algorithm SHA384 -Path $OutDll).Hash.ToLowerInvariant()
 @("$Hash  Freehand.exe", "$DllHash  freehand_core.dll") | Set-Content -Encoding ascii (Join-Path $DistDir "SHA384SUMS-windows.txt")
+$Hash256 = (Get-FileHash -Algorithm SHA256 -Path $OutExe).Hash.ToLowerInvariant()
+$DllHash256 = (Get-FileHash -Algorithm SHA256 -Path $OutDll).Hash.ToLowerInvariant()
+@("$Hash256  Freehand.exe", "$DllHash256  freehand_core.dll") | Set-Content -Encoding ascii (Join-Path $DistDir "SHA256SUMS-windows.txt")
 $SizeKB = [math]::Round((Get-Item $OutExe).Length / 1024.0, 1)
 $DllKB = [math]::Round((Get-Item $OutDll).Length / 1024.0, 1)
 Write-Host "Built $OutExe ($SizeKB KB) + $OutDll ($DllKB KB) | SHA-384: $($Hash.Substring(0, 24))..."
