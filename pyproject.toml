@@ -30,8 +30,8 @@ requires-python = ">=3.10"
 dependencies = ["prompt_toolkit>=3.0.43", "rich>=13.7", "anthropic>=1.13,<2"]
 
 [project.urls]
-Homepage = "https://github.com/nanvasilemarius/FreeHand_by-Microsoft_modifiedby_NVM"
-Issues = "https://github.com/nanvasilemarius/FreeHand_by-Microsoft_modifiedby_NVM/issues"
+Homepage = "https://github.com/nanvasilemarius/FreeHand-NVM"
+Issues = "https://github.com/nanvasilemarius/FreeHand-NVM/issues"
 Upstream = "https://github.com/microsoft/FreeHand"
 
 [project.scripts]

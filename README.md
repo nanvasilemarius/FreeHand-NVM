@@ -66,8 +66,20 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 ## Install
 
 Supported platforms: **Windows 10/11 (native C99 + WebView2 desktop app & CLI/Web), macOS, and Linux** (plus WSL2).
-For Windows native C99 desktop + `freehand_core.dll` builds, run `powershell -ExecutionPolicy Bypass -File desktop/native/build.ps1 -Test`;
-see [desktop/README.md](desktop/README.md) for cross-platform build details.
+
+### 1-Click Safeguarded Build & Run (Recommended for this Fork)
+
+Each launcher verifies your compiler & Python 3.10+ toolchain, compiles the ISO C99 core shared library (`freehand_core.dll` / `.so` / `.dylib`) + native shell, executes the C99 unit tests, verifies SHA-384 binary checksums, confirms Python ABI binding (`c99-native`), and refuses to launch if any safeguard fails:
+
+| OS | 1-Click Launcher | Requirements |
+|---|---|---|
+| **Windows 10/11** | Double-click [`Build-and-Run-Windows.bat`](Build-and-Run-Windows.bat) | Python 3.10+, MSYS2 UCRT64 GCC (`C:\msys64\ucrt64\bin\gcc.exe`), Evergreen WebView2 (pre-installed on Win 11) |
+| **Linux** | `./build-and-run-linux.sh` | Python 3.10+, `gcc` or `clang` (optional `libgtk-3-dev libwebkit2gtk-4.1-dev` for native shell; falls back to `freehand web`) |
+| **macOS** | Double-click [`build-and-run-macos.command`](build-and-run-macos.command) | Python 3.10+, Xcode Command Line Tools (`xcode-select --install`) |
+
+> **Contributor Secret Safeguard:** Enable the included pre-commit hook (`git config core.hooksPath .githooks`) to block accidental commits of API keys, `auth.json`, `.env`, or private files.
+
+See [desktop/README.md](desktop/README.md) for manual CMake / Electron build details.
 
 On macOS or Linux:
 
