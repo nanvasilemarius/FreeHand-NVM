@@ -337,3 +337,37 @@ def test_preturn_context_defaults_propagate_to_new_session_and_ui_wiring(tmp_pat
     assert abs(custom_plan["preset"]["symbol_weight_pct"] - 80.0) <= 0.2
 
 
+def test_six_tier_model_size_override_templates_validate_and_lookup():
+    from freehand.runtime import compaction
+
+    assert len(vctx_presets.MODEL_SIZE_TEMPLATES) == 6
+    tier_ids = [t["id"] for t in vctx_presets.MODEL_SIZE_TEMPLATES]
+    assert tier_ids == [
+        "ultra_1b", "compact_3b_8b", "mid_14b_32b", "large_70b_128b", "frontier_200k", "extreme_1m"
+    ]
+    overrides_map = {t["example_key"]: t["override"] for t in vctx_presets.MODEL_SIZE_TEMPLATES}
+    validated = compaction.validate({"enabled": True, "model_overrides": overrides_map})
+    assert len(validated["model_overrides"]) == 6
+
+    cfg_1b = {
+        "provider": "openai-chat",
+        "model": "qwen2.5-1.5b-instruct",
+        "compaction": validated,
+    }
+    ovr_1b = vctx_presets.lookup_model_override(cfg_1b)
+    assert ovr_1b["spider_preset"] == "strict"
+    assert ovr_1b["min_reliability_pct"] == 60
+    assert ovr_1b["max_hops"] == 1
+    assert ovr_1b["prompt_mode"] == "direct_chat"
+
+    cfg_1m = {
+        "provider": "openai-responses",
+        "model": "gpt-6.2-astra",
+        "compaction": validated,
+    }
+    ovr_1m = vctx_presets.lookup_model_override(cfg_1m)
+    assert ovr_1m["l1_budget_tokens"] == 780000
+    assert ovr_1m["spider_preset"] == "deep"
+
+
+

@@ -1707,7 +1707,59 @@
         recent.setAttribute("aria-label", tr("Keep recent (tokens)", "保留最近（tokens）"));
         const overrides = field(tr("Per-model overrides (JSON)", "按模型覆盖（JSON）"),
           saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
-        overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
+        overrides.input.placeholder = '{ "openai-chat/Nanbeige/Nanbeige4.3-3B-GGUF": { "threshold_tokens": 24000, "l1_budget_tokens": 24000, "spider_preset": "strict", "min_reliability_pct": 45, "max_hops": 2 } }';
+        const modelTemplates = Array.isArray(data.model_templates) && data.model_templates.length
+          ? data.model_templates : [];
+        const activeProv = String(data.values?.provider || "openai-chat");
+        const activeMod = String((current ? view.state?.model : data.values?.model) || view.next?.model || "");
+        const defaultKey = activeMod ? `${activeProv}/${activeMod}` : (modelTemplates[1]?.example_key || "openai-chat/model-name");
+        const tplRow = el("div", "ssd-bridge-controls");
+        const tplKeyInput = textBox(defaultKey, "text", "provider/model-id");
+        tplKeyInput.title = "Target provider/model key for the inserted override template.";
+        const tplSelect = el("select");
+        tplSelect.title = "Choose a calibrated model-size profile spanning 0.5B–1B ultra-small edge models up to 1M–2M extreme frontier models.";
+        for (const tpl of modelTemplates) {
+          const opt = el("option", "", tpl.label);
+          opt.value = tpl.id;
+          tplSelect.append(opt);
+        }
+        const applyTplBtn = button(tr("Insert model template", "插入模型模板"), () => {
+          const picked = modelTemplates.find((t) => t.id === tplSelect.value);
+          if (!picked) return;
+          let obj = {};
+          const raw = overrides.input.value.trim();
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed;
+            } catch {
+              toast("Existing JSON is invalid; fix syntax before inserting a template.");
+              return;
+            }
+          }
+          const key = tplKeyInput.value.trim() || picked.example_key;
+          if (!key.includes("/")) {
+            toast("Model override key must use provider/model format (e.g. openai-chat/model-id).");
+            return;
+          }
+          obj[key] = { ...picked.override };
+          overrides.input.value = JSON.stringify(obj, null, 2);
+          toast(`Inserted ${picked.label} template for ${key}. Click Save to apply.`);
+        }, "quiet-btn");
+        const applyFormBtn = button(tr("Apply to budgets", "应用到预算"), () => {
+          const picked = modelTemplates.find((t) => t.id === tplSelect.value);
+          if (!picked) return;
+          threshold.value = String(picked.override.threshold_tokens ?? "");
+          reserve.value = String(picked.override.reserve_tokens ?? 16384);
+          recent.value = String(picked.override.keep_recent_tokens ?? 20000);
+          toast(`Loaded ${picked.label} token budgets into the form. Click Save to apply.`);
+        }, "quiet-btn");
+        tplRow.append(tplSelect, tplKeyInput, applyTplBtn, applyFormBtn);
+        const overrideBox = disclosure(tr("Per-model overrides", "按模型覆盖"),
+          ...(modelTemplates.length ? [card(tr("Model-size template", "模型规模模板"),
+            tr("Pick a calibrated profile from 0.5B–1B edge models to multi-GPU Spark & 1M–2M extreme frontier models.",
+              "从 0.5B–1B 超小模型到多卡 Spark 与 1M–2M 前沿大模型选择校准模板。"), tplRow)] : []),
+          overrides.wrap);
         const tuning = el("div", "settings-block");
         tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
           card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
@@ -1715,8 +1767,7 @@
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
             unit(reserve, "tokens")),
           card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
-            unit(recent, "tokens")),
-          disclosure(tr("Per-model overrides", "按模型覆盖"), overrides.wrap));
+            unit(recent, "tokens")));
         tuning.hidden = !enabled;
         const target = select([["defaults", tr("New conversations", "新会话")],
           ...(sid ? [["current", tr("This conversation and new ones", "当前会话及新会话")]] : [])], scope,
@@ -1729,11 +1780,13 @@
           if (current) {
             const result = await api(`/api/sessions/${sid}/config`, { key: "compaction", value: next });
             if (view.session === sid) setState(result.state);
+            window.freehandContextPopover?.refresh(true);
             toast(result.state.busy ? tr("Applies after the current turn", "将在当前轮次结束后生效")
               : tr("Context settings saved", "上下文设置已保存"));
           } else {
             await post("advanced", { values: { compaction: next } });
             defaults = next;
+            window.freehandContextPopover?.refresh(true);
             toast(tr("Defaults saved for new conversations", "已保存新会话默认值"));
           }
         }, "ink");
@@ -1747,6 +1800,7 @@
           }, tr("Summarize automatically", "自动压缩"))),
           ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
           tuning,
+          overrideBox,
           actions("", save),
           text(tr("A summary loses detail and costs tokens of its own. A start above the window, less the headroom, "
             + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));

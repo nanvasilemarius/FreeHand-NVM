@@ -56,6 +56,45 @@ class SummaryRequest:
             setattr(self.agent, name, value)
 
 
+ALLOWED_OVERRIDE_KEYS = {
+    "threshold_tokens", "reserve_tokens", "keep_recent_tokens",
+    "l1_budget_tokens", "spider_preset", "min_reliability_pct",
+    "max_hops", "symbol_weight_pct", "micro_offload_tokens",
+    "prompt_mode", "effective_context_pct",
+}
+
+
+def _validate_granular_override(entry: dict[str, Any]) -> None:
+    if "l1_budget_tokens" in entry:
+        v = entry["l1_budget_tokens"]
+        if type(v) is not int or not (512 <= v <= 2_000_000):
+            raise ValueError("model override l1_budget_tokens must be an integer 512..2000000")
+    if "spider_preset" in entry and entry["spider_preset"] not in ("auto", "strict", "balanced", "deep"):
+        raise ValueError("model override spider_preset must be auto|strict|balanced|deep")
+    if "min_reliability_pct" in entry:
+        v = entry["min_reliability_pct"]
+        if type(v) not in (int, float) or type(v) is bool or not (5 <= float(v) <= 95):
+            raise ValueError("model override min_reliability_pct must be 5..95")
+    if "max_hops" in entry:
+        v = entry["max_hops"]
+        if type(v) is not int or not (0 <= v <= 3):
+            raise ValueError("model override max_hops must be an integer 0..3")
+    if "symbol_weight_pct" in entry:
+        v = entry["symbol_weight_pct"]
+        if type(v) not in (int, float) or type(v) is bool or not (0 <= float(v) <= 100):
+            raise ValueError("model override symbol_weight_pct must be 0..100")
+    if "micro_offload_tokens" in entry:
+        v = entry["micro_offload_tokens"]
+        if type(v) is not int or not (256 <= v <= 100_000):
+            raise ValueError("model override micro_offload_tokens must be an integer 256..100000")
+    if "prompt_mode" in entry and entry["prompt_mode"] not in ("agentic_full", "compact_agent", "direct_chat"):
+        raise ValueError("model override prompt_mode must be agentic_full|compact_agent|direct_chat")
+    if "effective_context_pct" in entry:
+        v = entry["effective_context_pct"]
+        if type(v) is not int or v not in (25, 40, 50, 100):
+            raise ValueError("model override effective_context_pct must be 25|40|50|100")
+
+
 def validate(value: Any) -> dict[str, Any]:
     if value is None:
         return {}
@@ -81,9 +120,10 @@ def validate(value: Any) -> dict[str, Any]:
     for key, entry in overrides.items():
         if not isinstance(key, str) or "/" not in key or not isinstance(entry, dict):
             raise ValueError("compaction.model_overrides uses provider/model keys and object values")
-        if set(entry) - {"threshold_tokens", "reserve_tokens", "keep_recent_tokens"}:
-            raise ValueError("model compaction overrides only accept token budgets")
+        if set(entry) - ALLOWED_OVERRIDE_KEYS:
+            raise ValueError("model compaction overrides only accept supported budget and Virtual Context keys")
         budgets(entry)
+        _validate_granular_override(entry)
     return value
 
 

@@ -149,5 +149,133 @@ def resolve_spider_preset(
         "l1_budget_tokens": l1_budget_tokens,
         "keep_recent_turns": keep_recent,
         "min_reliability_pct": round((int(profile["min_reliability_q15"]) * 100.0) / Q15_ONE, 1),
+        "symbol_weight_pct": round((int(profile["symbol_weight_q15"]) * 100.0) / Q15_ONE, 1),
     })
     return profile
+
+
+# Six canonical per-model override templates spanning every hardware and parameter pool:
+# from 0.5B-1B edge models on 2-4 GB VRAM up to multi-GPU / NVIDIA DGX Spark and 1M-2M Frontier LLMs.
+MODEL_SIZE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "id": "ultra_1b",
+        "label": "Ultra-Small 0.5B–1.5B (2–4 GB VRAM / CPU)",
+        "example_key": "openai-chat/qwen2.5-1.5b-instruct",
+        "override": {
+            "threshold_tokens": 4096,
+            "reserve_tokens": 1024,
+            "keep_recent_tokens": 2048,
+            "l1_budget_tokens": 4096,
+            "spider_preset": "strict",
+            "min_reliability_pct": 60,
+            "max_hops": 1,
+            "symbol_weight_pct": 80,
+            "micro_offload_tokens": 800,
+            "prompt_mode": "direct_chat",
+            "effective_context_pct": 40,
+        },
+    },
+    {
+        "id": "compact_3b_8b",
+        "label": "Compact Local 3B–8B (6–8 GB VRAM · e.g. Nanbeige 3B / Llama 8B)",
+        "example_key": "openai-chat/Nanbeige/Nanbeige4.3-3B-GGUF",
+        "override": {
+            "threshold_tokens": 24000,
+            "reserve_tokens": 4096,
+            "keep_recent_tokens": 8000,
+            "l1_budget_tokens": 24000,
+            "spider_preset": "strict",
+            "min_reliability_pct": 45,
+            "max_hops": 2,
+            "symbol_weight_pct": 70,
+            "micro_offload_tokens": 1800,
+            "prompt_mode": "compact_agent",
+            "effective_context_pct": 50,
+        },
+    },
+    {
+        "id": "mid_14b_32b",
+        "label": "Workstation 14B–32B (16–32 GB VRAM · e.g. Qwen3-32B)",
+        "example_key": "openai-chat/qwen3-32b",
+        "override": {
+            "threshold_tokens": 96000,
+            "reserve_tokens": 12000,
+            "keep_recent_tokens": 24000,
+            "l1_budget_tokens": 96000,
+            "spider_preset": "balanced",
+            "min_reliability_pct": 35,
+            "max_hops": 2,
+            "symbol_weight_pct": 65,
+            "micro_offload_tokens": 3000,
+            "prompt_mode": "agentic_full",
+            "effective_context_pct": 100,
+        },
+    },
+    {
+        "id": "large_70b_128b",
+        "label": "Large Local 70B–128B+ (Multi-GPU / NVIDIA DGX Spark 128 GB)",
+        "example_key": "openai-chat/llama-3.3-70b-instruct",
+        "override": {
+            "threshold_tokens": 192000,
+            "reserve_tokens": 16384,
+            "keep_recent_tokens": 48000,
+            "l1_budget_tokens": 192000,
+            "spider_preset": "balanced",
+            "min_reliability_pct": 30,
+            "max_hops": 3,
+            "symbol_weight_pct": 65,
+            "micro_offload_tokens": 4500,
+            "prompt_mode": "agentic_full",
+            "effective_context_pct": 100,
+        },
+    },
+    {
+        "id": "frontier_200k",
+        "label": "Top-Tier Frontier Cloud (200K–400K · Claude / GPT-6)",
+        "example_key": "anthropic/claude-opus-5-5",
+        "override": {
+            "threshold_tokens": 240000,
+            "reserve_tokens": 16384,
+            "keep_recent_tokens": 60000,
+            "l1_budget_tokens": 240000,
+            "spider_preset": "balanced",
+            "min_reliability_pct": 30,
+            "max_hops": 3,
+            "symbol_weight_pct": 65,
+            "micro_offload_tokens": 4000,
+            "prompt_mode": "agentic_full",
+            "effective_context_pct": 100,
+        },
+    },
+    {
+        "id": "extreme_1m",
+        "label": "Extreme Long-Context Frontier (1M–2M · Multi-Node / Ultra)",
+        "example_key": "openai-responses/gpt-6.2-astra",
+        "override": {
+            "threshold_tokens": 780000,
+            "reserve_tokens": 32768,
+            "keep_recent_tokens": 120000,
+            "l1_budget_tokens": 780000,
+            "spider_preset": "deep",
+            "min_reliability_pct": 20,
+            "max_hops": 3,
+            "symbol_weight_pct": 60,
+            "micro_offload_tokens": 8000,
+            "prompt_mode": "agentic_full",
+            "effective_context_pct": 100,
+        },
+    },
+]
+
+
+def lookup_model_override(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return matching compaction.model_overrides entry for cfg['provider']/cfg['model'], or {}."""
+    comp = cfg.get("compaction")
+    if not isinstance(comp, dict):
+        return {}
+    overrides = comp.get("model_overrides")
+    if not isinstance(overrides, dict):
+        return {}
+    key = f"{cfg.get('provider', 'openai-responses')}/{cfg.get('model', '')}"
+    found = overrides.get(key)
+    return dict(found) if isinstance(found, dict) else {}

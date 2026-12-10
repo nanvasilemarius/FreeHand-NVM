@@ -1561,11 +1561,12 @@ class Controller:
         symbol_weight_pct: float | None = None,
     ) -> dict[str, Any]:
         """Sync and return the 3-Layer Virtual Context & Maximum-Reliability Spider Bridge overview."""
-        from freehand.runtime import vctx_spider as _vctx_spider
+        from freehand.runtime import vctx_presets as _vctx_presets, vctx_spider as _vctx_spider
         prompt_text = str(getattr(self.agent, "prompt", "") or "")
         model_name = str(self.agent.cfg.get("model") or "")
         window = session.resolve_context_window(self.agent.cfg)
-        preset = str(preset_override or self.agent.cfg.get("spider_preset") or "auto")
+        ovr = _vctx_presets.lookup_model_override(self.agent.cfg)
+        preset = str(preset_override or ovr.get("spider_preset") or self.agent.cfg.get("spider_preset") or "auto")
         vctx_msgs = [{"role": "system", "content": prompt_text}] + list(self.agent.items)
         _vctx_spider.sync_virtual_pages(
             self.dir,
@@ -1575,8 +1576,11 @@ class Controller:
             preset_override=preset,
         )
         effective_budget = int(budget_tokens) if int(budget_tokens) > 0 else int(
-            self.agent.cfg.get("prebuffer_budget_tokens") or 0
+            ovr.get("l1_budget_tokens") or self.agent.cfg.get("prebuffer_budget_tokens") or 0
         )
+        eff_min_rel = min_reliability_pct if min_reliability_pct is not None else ovr.get("min_reliability_pct")
+        eff_hops = max_hops if max_hops is not None else ovr.get("max_hops")
+        eff_sym_w = symbol_weight_pct if symbol_weight_pct is not None else ovr.get("symbol_weight_pct")
         plan = _vctx_spider.select_spider_bridge(
             self.dir,
             query_text=str(query or ""),
@@ -1584,9 +1588,9 @@ class Controller:
             physical_window_tokens=int(window) if window else 0,
             preset_override=preset,
             l1_budget_tokens=effective_budget,
-            min_reliability_pct_override=min_reliability_pct,
-            max_hops_override=max_hops,
-            symbol_weight_pct_override=symbol_weight_pct,
+            min_reliability_pct_override=eff_min_rel,
+            max_hops_override=eff_hops,
+            symbol_weight_pct_override=eff_sym_w,
         )
         previews = ["System prompt & tool schema"] + [item_summary(it)["preview"] for it in self.agent.items]
         for page in plan["pages"]:

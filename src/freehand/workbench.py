@@ -575,11 +575,13 @@ class Workbench:
             require(isinstance(model, str) and len(model) <= 500, "Invalid model ID.")
             return {"model": model, "metadata": session.model_metadata(model)}
         if action == "advanced":
+            from freehand.runtime import vctx_presets as _vctx_presets
             settings = session.read_settings()
             # Arbitrary request bodies may contain credentials. Only the routing/knob allowlist is returned.
             return {"values": {k: v for k, v in settings.items() if k in ADVANCED},
                     "defaults": {"models": session.DEFAULT_MODELS,
                                  "reasoning_effort": session.DEFAULT_CONFIG["reasoning_effort"]},
+                    "model_templates": _vctx_presets.MODEL_SIZE_TEMPLATES,
                     "providers": ["openai-responses", "openai-chat", "anthropic", "copilot"]}
         if action == "skills":
             root = auth.home() / "skills"
