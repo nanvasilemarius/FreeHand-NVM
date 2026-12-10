@@ -529,6 +529,7 @@ class Workbench:
                             if k in ("effective_preset", "hardware_tier", "l1_budget_tokens", "min_reliability_pct", "max_hops")
                         },
                         "spider_preset": _vctx_presets.normalize_spider_preset(cfg.get("spider_preset")),
+                        "health": _native_core.vctx_health_status_native(),
                     },
                     "item_count": 0,
                     "stack_depth": 1,
@@ -548,7 +549,20 @@ class Workbench:
             query = str(data.get("query") or "")
             preset = str(data.get("preset") or "") or None
             budget = int(data.get("budget_tokens") or 0)
-            return c.vctx_spider_overview(query=query, preset_override=preset, budget_tokens=budget)
+            min_rel = float(data["min_reliability_pct"]) if data.get("min_reliability_pct") not in (None, "", "0") else None
+            hops = int(data["max_hops"]) if data.get("max_hops") not in (None, "", "-1") else None
+            sym_w = float(data["symbol_weight_pct"]) if data.get("symbol_weight_pct") not in (None, "", "-1") else None
+            return c.vctx_spider_overview(
+                query=query,
+                preset_override=preset,
+                budget_tokens=budget,
+                min_reliability_pct=min_rel,
+                max_hops=hops,
+                symbol_weight_pct=sym_w,
+            )
+        if action == "vctx-verify":
+            c, _ = self.context(data)
+            return c.verify_vctx_integrity()
         if action == "limits":
             rows = []
             for cred in self.hub.credentials():      # a service nothing can report on has no row: none is made up
@@ -836,8 +850,17 @@ class Workbench:
             pinned = data.get("pinned_pages") if isinstance(data.get("pinned_pages"), list) else []
             budget = int(data.get("budget_tokens") or 0)
             preset = str(data.get("preset") or "") or None
+            min_rel = float(data["min_reliability_pct"]) if data.get("min_reliability_pct") not in (None, "", 0) else None
+            hops = int(data["max_hops"]) if data.get("max_hops") not in (None, "", -1) else None
+            sym_w = float(data["symbol_weight_pct"]) if data.get("symbol_weight_pct") not in (None, "", -1) else None
             return c.stage_spider_bridge(
-                focus_query=focus, pinned_pages=pinned, budget_tokens=budget, preset_override=preset
+                focus_query=focus,
+                pinned_pages=pinned,
+                budget_tokens=budget,
+                preset_override=preset,
+                min_reliability_pct=min_rel,
+                max_hops=hops,
+                symbol_weight_pct=sym_w,
             )
         if action == "vctx-pagein":
             require(data.get("confirm") is True, "Confirm paging in virtual page verbatim from L3 SSD.")

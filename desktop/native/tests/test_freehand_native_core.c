@@ -634,12 +634,27 @@ static bool freehand_test_vctx_spider_reliable_path(void)
             g_test_vctx_stage_mask, g_test_vctx_rel_q15, 2048u, &rep, sizeof(rep)) != (uint32_t)FREEHAND_VCTX_OK) {
         return false;
     }
-    return (rep.virtual_total_tokens == 1228800ULL)
-        && (g_test_vctx_stage_mask[0] == 1u)
-        && (g_test_vctx_stage_mask[1200] == 1u)
-        && (g_test_vctx_stage_mask[2047] == 1u)
-        && (rep.saved_percent_tenths >= 950u)
-        && freehand_vctx_path_scratchpad_healthy();
+    if ((rep.virtual_total_tokens != 1228800ULL)
+        || (g_test_vctx_stage_mask[0] != 1u)
+        || (g_test_vctx_stage_mask[1200] != 1u)
+        || (g_test_vctx_stage_mask[2047] != 1u)
+        || (rep.saved_percent_tenths < 950u)
+        || !freehand_vctx_path_scratchpad_healthy()) {
+        return false;
+    }
+    {
+        uint32_t max_p = 0u;
+        uint32_t rec_b = 0u;
+        uint32_t can_ok = 0u;
+        uint32_t max_h = 0u;
+        if (freehand_abi_vctx_health_status(&max_p, &rec_b, &can_ok, &max_h) != (uint32_t)FREEHAND_VCTX_OK) {
+            return false;
+        }
+        return (max_p == (uint32_t)FREEHAND_VCTX_MAX_PAGES)
+            && (rec_b == (uint32_t)FREEHAND_VCTX_RECORD_BYTES)
+            && (can_ok == 1u)
+            && (max_h == (uint32_t)FREEHAND_VCTX_MAX_HOPS);
+    }
 }
 
 #if defined(_WIN32)

@@ -339,4 +339,11 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_select_spider_bridge(
     size_t report_struct_size
 );
 
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_vctx_health_status(
+    uint32_t *max_pages_out,
+    uint32_t *record_bytes_out,
+    uint32_t *bss_canaries_ok_out,
+    uint32_t *max_hops_out
+);
+
 #endif /* FREEHAND_NATIVE_ABI_H */

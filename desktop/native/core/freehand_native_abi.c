@@ -569,3 +569,21 @@ uint32_t freehand_abi_vctx_select_spider_bridge(
         pages, page_count, config, stage_mask_out, reliability_out_q15, report_out
     );
 }
+
+uint32_t freehand_abi_vctx_health_status(
+    uint32_t *max_pages_out,
+    uint32_t *record_bytes_out,
+    uint32_t *bss_canaries_ok_out,
+    uint32_t *max_hops_out
+)
+{
+    if ((max_pages_out == NULL) || (record_bytes_out == NULL)
+        || (bss_canaries_ok_out == NULL) || (max_hops_out == NULL)) {
+        return (uint32_t)FREEHAND_VCTX_ERR_NULL;
+    }
+    *max_pages_out = (uint32_t)FREEHAND_VCTX_MAX_PAGES;
+    *record_bytes_out = (uint32_t)FREEHAND_VCTX_RECORD_BYTES;
+    *bss_canaries_ok_out = freehand_vctx_path_scratchpad_healthy() ? 1u : 0u;
+    *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
+    return (uint32_t)FREEHAND_VCTX_OK;
+}

@@ -693,6 +693,9 @@ def select_spider_bridge(
     preset_override: str = "auto",
     l1_budget_tokens: int = 0,
     pinned_page_ids: set[int] | None = None,
+    min_reliability_pct_override: float | None = None,
+    max_hops_override: int | None = None,
+    symbol_weight_pct_override: float | None = None,
 ) -> dict[str, Any]:
     """Select the highest-reliability Spider Chain Bridge into L1 physical memory."""
     pages, sync_epoch, _ = load_virtual_pages(session_dir)
@@ -702,6 +705,16 @@ def select_spider_bridge(
         physical_window_tokens=physical_window_tokens,
         explicit_l1_budget=l1_budget_tokens,
     )
+    if min_reliability_pct_override is not None and float(min_reliability_pct_override) > 0:
+        clamped_pct = max(5.0, min(95.0, float(min_reliability_pct_override)))
+        preset["min_reliability_q15"] = _q15_clamp(round((clamped_pct / 100.0) * Q15_ONE))
+        preset["min_reliability_pct"] = round((int(preset["min_reliability_q15"]) * 100.0) / Q15_ONE, 1)
+    if max_hops_override is not None and int(max_hops_override) >= 0:
+        preset["max_hops"] = max(0, min(VCTX_MAX_HOPS, int(max_hops_override)))
+    if symbol_weight_pct_override is not None and float(symbol_weight_pct_override) >= 0:
+        sym_pct = max(0.0, min(100.0, float(symbol_weight_pct_override)))
+        preset["symbol_weight_q15"] = _q15_clamp(round((sym_pct / 100.0) * Q15_ONE))
+    preset["symbol_weight_pct"] = round((int(preset["symbol_weight_q15"]) * 100.0) / Q15_ONE, 1)
     if pinned_page_ids:
         pages = [
             {**p, "flags": int(p["flags"]) | (FLAG_USER_PINNED if int(p["page_id"]) in pinned_page_ids else 0)}
@@ -744,6 +757,7 @@ def select_spider_bridge(
     for idx, page in enumerate(pages):
         rel_val = rel_q15[idx] if idx < len(rel_q15) else 0
         staged = stage_mask[idx] if idx < len(stage_mask) else False
+        flags_val = int(page.get("flags", 0))
         links = [
             {
                 "target_id": int(page["spider_target_id"][k]),
@@ -756,6 +770,8 @@ def select_spider_bridge(
             **page,
             "staged": bool(staged),
             "layer": "L1_GPU" if staged else "L3_SSD",
+            "micro_offloaded": bool(flags_val & FLAG_MICRO_OFFLOADED),
+            "crc64_hex": f"{int(page.get('payload_crc64', 0)):016x}"[:10],
             "reliability_q15": int(rel_val),
             "reliability_pct": round((int(rel_val) * 100.0) / Q15_ONE, 1),
             "links": links,
@@ -764,12 +780,60 @@ def select_spider_bridge(
     return {
         "engine": engine,
         "abi_version": native_core.native_abi_version(),
+        "health": native_core.vctx_health_status_native(),
         "sync_epoch": sync_epoch,
         "query": query_text,
         "preset": preset,
         "report": report,
         "staged_page_ids": [p["page_id"] for p in enriched_pages if p["staged"]],
         "pages": enriched_pages,
+    }
+
+
+def verify_virtual_store(session_dir: Path) -> dict[str, Any]:
+    """Audit L3 FHVC v1 dual-CRC64 index, every page's FNV-64a payload checksum, and C99 BSS canaries."""
+    health = native_core.vctx_health_status_native()
+    raw = load_index_bytes(session_dir)
+    if not raw:
+        return {
+            "ok": bool(health["bss_canaries_ok"]),
+            "index_present": False,
+            "index_crc_ok": True,
+            "pages_checked": 0,
+            "pages_corrupt": 0,
+            "health": health,
+        }
+    decoded = deserialize_vctx_index(raw)
+    if decoded is None:
+        return {
+            "ok": False,
+            "index_present": True,
+            "index_crc_ok": False,
+            "pages_checked": 0,
+            "pages_corrupt": 0,
+            "health": health,
+        }
+    pages, sync_epoch, codec_engine = decoded
+    corrupt_ids: list[int] = []
+    for page in pages:
+        payload = read_verified_page_payload(
+            session_dir,
+            payload_offset_u64=int(page["payload_offset_u64"]),
+            payload_bytes_u32=int(page["payload_bytes_u32"]),
+            expected_crc64=int(page["payload_crc64"]),
+        )
+        if payload is None:
+            corrupt_ids.append(int(page["page_id"]))
+    return {
+        "ok": bool(health["bss_canaries_ok"]) and len(corrupt_ids) == 0,
+        "index_present": True,
+        "index_crc_ok": True,
+        "sync_epoch": sync_epoch,
+        "codec_engine": codec_engine,
+        "pages_checked": len(pages),
+        "pages_corrupt": len(corrupt_ids),
+        "corrupt_page_ids": corrupt_ids[:20],
+        "health": health,
     }
 
 

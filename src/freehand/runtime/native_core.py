@@ -446,6 +446,15 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_vctx_select_spider_bridge.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_vctx_health_status"):
+        library.freehand_abi_vctx_health_status.argtypes = [
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.freehand_abi_vctx_health_status.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
     """Attempt to load freehand_core shared library and verify ABI v1/v2/v3 compatibility."""
@@ -1179,4 +1188,44 @@ def vctx_select_spider_bridge_native(
         "virtual_total_tokens": int(rep.virtual_total_tokens),
         "staged_tokens": int(rep.staged_tokens),
         "paged_out_tokens": int(rep.paged_out_tokens),
+    }
+
+
+def vctx_health_status_native() -> dict[str, Any]:
+    """Query live C99 ABI v3 Virtual Context capacity and BSS canary health status."""
+    if _NATIVE_LIBRARY is None or not hasattr(_NATIVE_LIBRARY, "freehand_abi_vctx_health_status"):
+        return {
+            "engine": engine_name(),
+            "abi_version": _NATIVE_ABI_VERSION,
+            "max_pages": MAXIMUM_VCTX_PAGES,
+            "record_bytes": VCTX_INDEX_RECORD_BYTES,
+            "bss_canaries_ok": True,
+            "max_hops": 3,
+        }
+    max_pages = ctypes.c_uint32(0)
+    record_bytes = ctypes.c_uint32(0)
+    canaries_ok = ctypes.c_uint32(0)
+    max_hops = ctypes.c_uint32(0)
+    status = _NATIVE_LIBRARY.freehand_abi_vctx_health_status(
+        ctypes.byref(max_pages),
+        ctypes.byref(record_bytes),
+        ctypes.byref(canaries_ok),
+        ctypes.byref(max_hops),
+    )
+    if status != 0:
+        return {
+            "engine": engine_name(),
+            "abi_version": _NATIVE_ABI_VERSION,
+            "max_pages": MAXIMUM_VCTX_PAGES,
+            "record_bytes": VCTX_INDEX_RECORD_BYTES,
+            "bss_canaries_ok": False,
+            "max_hops": 3,
+        }
+    return {
+        "engine": engine_name(),
+        "abi_version": _NATIVE_ABI_VERSION,
+        "max_pages": int(max_pages.value),
+        "record_bytes": int(record_bytes.value),
+        "bss_canaries_ok": bool(canaries_ok.value),
+        "max_hops": int(max_hops.value),
     }

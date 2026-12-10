@@ -1556,6 +1556,9 @@ class Controller:
         query: str = "",
         preset_override: str | None = None,
         budget_tokens: int = 0,
+        min_reliability_pct: float | None = None,
+        max_hops: int | None = None,
+        symbol_weight_pct: float | None = None,
     ) -> dict[str, Any]:
         """Sync and return the 3-Layer Virtual Context & Maximum-Reliability Spider Bridge overview."""
         from freehand.runtime import vctx_spider as _vctx_spider
@@ -1581,6 +1584,9 @@ class Controller:
             physical_window_tokens=int(window) if window else 0,
             preset_override=preset,
             l1_budget_tokens=effective_budget,
+            min_reliability_pct_override=min_reliability_pct,
+            max_hops_override=max_hops,
+            symbol_weight_pct_override=symbol_weight_pct,
         )
         previews = ["System prompt & tool schema"] + [item_summary(it)["preview"] for it in self.agent.items]
         for page in plan["pages"]:
@@ -1588,12 +1594,20 @@ class Controller:
             page["preview"] = previews[pos] if 0 <= pos < len(previews) else ""
         return plan
 
+    def verify_vctx_integrity(self) -> dict[str, Any]:
+        """Verify L3 FHVC v1 dual-CRC64 index, every page payload checksum, and C99 BSS canaries."""
+        from freehand.runtime import vctx_spider as _vctx_spider
+        return _vctx_spider.verify_virtual_store(self.dir)
+
     def stage_spider_bridge(
         self,
         focus_query: str = "",
         pinned_pages: list[int] | None = None,
         budget_tokens: int = 0,
         preset_override: str | None = None,
+        min_reliability_pct: float | None = None,
+        max_hops: int | None = None,
+        symbol_weight_pct: float | None = None,
     ) -> dict[str, Any]:
         """Human-triggered L3 NVMe/SSD -> L2 C99 Reliable Spider Path -> L1 GPU Window staging."""
         if self.busy:
@@ -1624,6 +1638,9 @@ class Controller:
             preset_override=preset,
             l1_budget_tokens=effective_budget,
             pinned_page_ids=pinned_set,
+            min_reliability_pct_override=min_reliability_pct,
+            max_hops_override=max_hops,
+            symbol_weight_pct_override=symbol_weight_pct,
         )
         staged_set = set(plan["staged_page_ids"])
         paged_out_items = 0

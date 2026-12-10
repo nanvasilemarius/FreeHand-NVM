@@ -7,6 +7,12 @@
     ["skills", "Skills", "技能管理"], ["appearance", "Appearance", "外观"],
     ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
   const prefs = recall("freehand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
+  const shortTok = (n) => {
+    const v = Number(n || 0);
+    if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+    return String(Math.round(v));
+  };
   // The active language may change after the startup preferences were loaded.
   const tr = (en, zh) => {
     if (window.freehandTranslate) {
@@ -1262,6 +1268,7 @@
             if (!active(body)) return;
             const bd = pre.breakdown || {};
             const vc = bd.vctx || {};
+            const hlth = vc.health || {};
             const win = Number(bd.window_tokens) || 0;
             const used = Number(bd.used_tokens) || 0;
             const pct = Number(bd.used_percent) || 0;
@@ -1273,8 +1280,8 @@
             };
             summary.append(
               stat(tr("Used / Window", "已用 / 窗口"), win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`),
-              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 3}`),
-              stat("Virtual Context (3-Layer)", `${vc.hardware_tier || "adaptive"} · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`),
+              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 3} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`),
+              stat("Virtual Context (3-Layer)", `${vc.hardware_tier || "adaptive"} · ${hlth.max_pages || 4096}p (${hlth.record_bytes || 104}B) · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`),
               stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`),
               stat(tr("Tools", "工具"), `${(bd.tool_calls_tokens || 0).toLocaleString()}`),
               stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—"),
@@ -1487,8 +1494,8 @@
                 gridBox,
                 ctrlRow,
               );
-            } catch {
-              // Ignore transient errors if session closes mid-fetch.
+            } catch (err) {
+              if (active(body)) bridgeHost.replaceChildren(text(err?.message || "SSD Bridge unavailable", "wb-error"));
             }
           };
 
@@ -1498,6 +1505,9 @@
           let vctxQuery = "";
           let vctxPreset = String(bd.spider_preset || "auto");
           let vctxBudget = Number(bd.prebuffer_budget_tokens || 0);
+          let vctxCutoffPct = 0;
+          let vctxMaxHops = -1;
+          let vctxSymWeightPct = -1;
           const renderVctxSpider = async () => {
             try {
               const plan = await request("vctx-spider", {
@@ -1505,20 +1515,24 @@
                 query: vctxQuery,
                 preset: vctxPreset,
                 budget_tokens: String(vctxBudget || 0),
+                min_reliability_pct: String(vctxCutoffPct || 0),
+                max_hops: String(vctxMaxHops),
+                symbol_weight_pct: String(vctxSymWeightPct),
               });
               if (!active(body)) return;
               const rep = plan.report || {};
               const pr = plan.preset || {};
+              const hlth = plan.health || {};
               const flow = el("div", "ssd-bridge-flow");
               const l3Node = el("span", "ssd-flow-node",
-                `L3 SSD: ${rep.total_pages || 0}p (${shortTok(rep.virtual_total_tokens || 0)} virtual)`);
-              l3Node.title = `L3 NVMe/SSD Virtual Context Store (FHVC v1 dual-CRC64, epoch #${plan.sync_epoch || 0}). Holds up to 4,096 virtual pages (~2M-4M tokens).`;
+                `L3 SSD: ${rep.total_pages || 0}/${hlth.max_pages || 4096}p (${shortTok(rep.virtual_total_tokens || 0)} virtual)`);
+              l3Node.title = `L3 NVMe/SSD Virtual Context Store (FHVC v1 dual-CRC64, ${hlth.record_bytes || 104}B/page, epoch #${plan.sync_epoch || 0}). Holds up to ${hlth.max_pages || 4096} virtual pages (~2M-4M tokens).`;
               const l2Node = el("span", "ssd-flow-node bridge",
-                `L2 Spider (${pr.effective_preset || "balanced"} · >=${pr.min_reliability_pct ?? 30}%): ${rep.pruned_weak_edges || 0} weak pruned`);
-              l2Node.title = `C99 ABI v${plan.abi_version || 3} (${plan.engine}) Maximum-Reliability Path solver (${pr.max_hops || 3} hops max, hard hallucination cutoff).`;
+                `L2 Spider (${pr.effective_preset || "balanced"} · >=${pr.min_reliability_pct ?? 30}% · ${rep.spider_hops_executed ?? 0}/${pr.max_hops ?? 3}h): ${rep.pruned_weak_edges || 0} weak pruned`);
+              l2Node.title = `C99 ABI v${plan.abi_version || 3} (${plan.engine}) · BSS Canaries: ${hlth.bss_canaries_ok !== false ? "OK" : "FAULT"} · Symbol weight ${pr.symbol_weight_pct ?? 65}% · Hard hallucination cutoff.`;
               const l1Node = el("span", "ssd-flow-node gpu",
-                `L1 GPU (${pr.hardware_tier || "adaptive"}): ${rep.staged_pages || 0}p / ${shortTok(pr.l1_budget_tokens || 0)} cap`);
-              l1Node.title = `Hardware-adaptive L1 physical working window (${shortTok(rep.staged_tokens || 0)} staged, ${rep.saved_percent ?? 0}% saved vs full virtual pool).`;
+                `L1 GPU (${pr.hardware_tier || "adaptive"}): ${rep.staged_pages || 0}p · ${shortTok(rep.staged_tokens || 0)} / ${shortTok(pr.l1_budget_tokens || 0)}`);
+              l1Node.title = `Hardware-adaptive L1 physical working window (${rep.saved_percent ?? 0}% saved vs full virtual pool).`;
               flow.append(l3Node, el("span", "", "→"), l2Node, el("span", "", "→"), l1Node);
 
               const gridBox = el("div", "ssd-block-grid");
@@ -1533,7 +1547,8 @@
                   + (isPagedOut ? " is-archived" : "")
                   + (pg.reliability_pct >= (pr.min_reliability_pct || 30) ? " is-match" : ""));
                 tile.type = "button";
-                tile.title = `Page #${pg.page_id} · ${pg.layer} · Reliability ${pg.reliability_pct}% · ${pg.token_count} tok`
+                tile.title = `Page #${pg.page_id} · ${pg.layer} · Reliability ${pg.reliability_pct}% · ${pg.token_count} tok · ${pg.payload_bytes_u32 || 0}B · CRC64=${pg.crc64_hex || ""}`
+                  + (pg.micro_offloaded ? " · Micro-offloaded tool output" : "")
                   + (linksTxt ? `\nSpider links: ${linksTxt}` : "")
                   + (isPagedOut ? "\nClick to Page-In verbatim from L3 SSD (FNV-64a CRC verified)" : isBase ? "\nPinned base page" : "\nClick to pin/unpin in L1 Spider Bridge")
                   + (pg.preview ? `\n${pg.preview}` : "");
@@ -1551,6 +1566,7 @@
                   if (isPagedOut && pg.page_id >= 2) {
                     const res = await post("vctx-pagein", { session: sid, page_id: pg.page_id, confirm: true });
                     toast(`Paged-in virtual page #${res.paged_in_page_id} verbatim from L3 SSD (FNV-64a verified).`);
+                    window.freehandContextPopover?.refresh(true);
                     renderBreakdown();
                     return;
                   }
@@ -1580,7 +1596,38 @@
                 o.selected = vctxPreset === pVal;
                 presetSel.append(o);
               }
-              presetSel.addEventListener("change", () => { vctxPreset = presetSel.value; renderVctxSpider(); });
+              presetSel.addEventListener("change", () => {
+                vctxPreset = presetSel.value; vctxCutoffPct = 0; vctxMaxHops = -1; vctxSymWeightPct = -1;
+                renderVctxSpider();
+              });
+              const cutoffSel = el("select");
+              cutoffSel.title = "Hard Q15 reliability cutoff: weak Spider branches below this percentage are pruned immediately.";
+              for (const [cVal, cTxt] of [[0, "Cutoff: Preset"], [20, "Cutoff >=20%"], [30, "Cutoff >=30%"],
+                [45, "Cutoff >=45%"], [60, "Cutoff >=60%"], [75, "Cutoff >=75%"]]) {
+                const o = el("option", "", cTxt);
+                o.value = String(cVal);
+                o.selected = vctxCutoffPct === cVal;
+                cutoffSel.append(o);
+              }
+              cutoffSel.addEventListener("change", () => { vctxCutoffPct = Number(cutoffSel.value); renderVctxSpider(); });
+              const hopSel = el("select");
+              hopSel.title = "Maximum Spider Chain relaxation hops (0 = direct Bloom match only, 1-3 = multi-hop reliable branches).";
+              for (const [hVal, hTxt] of [[-1, "Hops: Preset"], [1, "1 hop"], [2, "2 hops"], [3, "3 hops"]]) {
+                const o = el("option", "", hTxt);
+                o.value = String(hVal);
+                o.selected = vctxMaxHops === hVal;
+                hopSel.append(o);
+              }
+              hopSel.addEventListener("change", () => { vctxMaxHops = Number(hopSel.value); renderVctxSpider(); });
+              const symSel = el("select");
+              symSel.title = "Code-Symbol Bloom vs Natural-Language Keyword Bloom blend weight.";
+              for (const [wVal, wTxt] of [[-1, "Symbol: Preset"], [50, "Symbol 50%"], [65, "Symbol 65%"], [80, "Symbol 80%"], [100, "Symbol 100%"]]) {
+                const o = el("option", "", wTxt);
+                o.value = String(wVal);
+                o.selected = vctxSymWeightPct === wVal;
+                symSel.append(o);
+              }
+              symSel.addEventListener("change", () => { vctxSymWeightPct = Number(symSel.value); renderVctxSpider(); });
               const capSel = el("select");
               capSel.title = "L1 physical GPU/Cloud token budget for Spider Bridge staging (scales from 8K VRAM up to 1M Spark/Cloud).";
               for (const [bVal, bTxt] of [
@@ -1593,10 +1640,18 @@
                 capSel.append(o);
               }
               capSel.addEventListener("change", () => { vctxBudget = Number(capSel.value); renderVctxSpider(); });
+              const verifyBtn = button("Verify L3 CRC64 & Canaries", async () => {
+                const res = await request("vctx-verify", { session: sid });
+                toast(res.ok
+                  ? `Verified ${res.pages_checked} L3 pages (dual-CRC64 OK) · C99 ABI v${res.health?.abi_version || 3} BSS Canaries OK.`
+                  : `Integrity fault detected: index_crc=${res.index_crc_ok}, corrupt_pages=${res.pages_corrupt}, canaries=${res.health?.bss_canaries_ok}.`);
+              }, "quiet-btn");
+              verifyBtn.title = "Re-read FHVC v1 dual-CRC64 index, verify every L3 page payload FNV-64a checksum on disk, and check C99 static BSS canary fences.";
               const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", async () => {
                 const res = await post("vctx-spider-stage", {
                   session: sid, confirm: true, focus: qBox.value,
                   pinned_pages: [...vctxPinned], budget_tokens: vctxBudget, preset: vctxPreset,
+                  min_reliability_pct: vctxCutoffPct, max_hops: vctxMaxHops, symbol_weight_pct: vctxSymWeightPct,
                 });
                 const saved = res.report?.saved_percent ?? 0;
                 const pruned = res.report?.pruned_weak_edges ?? 0;
@@ -1607,15 +1662,15 @@
                 renderBreakdown();
               }, "ink");
               stageSpiderBtn.title = "Run C99 Q15 Maximum-Reliability Path search, prune weak hallucination edges below cutoff, stage reliable causal branches to L1, and page out the rest to L3 NVMe/SSD.";
-              ctrlRow.append(qBox, presetSel, capSel, stageSpiderBtn);
+              ctrlRow.append(qBox, presetSel, cutoffSel, hopSel, symSel, capSel, verifyBtn, stageSpiderBtn);
               vctxHost.replaceChildren(
                 heading("3-Layer Virtual Context & Spider Chain Bridge (L3 SSD → L2 C99 → L1 GPU)"),
                 flow,
                 gridBox,
                 ctrlRow,
               );
-            } catch {
-              // Ignore transient errors if session closes mid-fetch.
+            } catch (err) {
+              if (active(body)) vctxHost.replaceChildren(text(err?.message || "3-Layer Virtual Context unavailable", "wb-error"));
             }
           };
 
@@ -3305,12 +3360,6 @@
     let lastData = null;
     let refreshTimer = null;
     let focusDraft = "";
-    const shortTok = (n) => {
-      const value = Number(n || 0);
-      if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
-      if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
-      return String(Math.round(value));
-    };
     const fmtTtl = (seconds) => {
       const sec = Math.max(0, Math.round(Number(seconds || 0)));
       if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;

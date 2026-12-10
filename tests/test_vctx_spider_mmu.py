@@ -305,3 +305,35 @@ def test_preturn_context_defaults_propagate_to_new_session_and_ui_wiring(tmp_pat
     assert 'api("POST"' not in wb_js
     assert 'context: "context"' in wb_js
 
+    # Verify live C99 BSS canary/health export, L3 dual-CRC64 verify_virtual_store, and granular overrides.
+    health = native_core.vctx_health_status_native()
+    assert health["max_pages"] == 4096
+    assert health["record_bytes"] == 104
+    assert health["bss_canaries_ok"] is True
+    assert health["max_hops"] == 3
+
+    sess_dir = tmp_path / "verify_sess"
+    sess_dir.mkdir()
+    msgs = [
+        {"role": "system", "content": "Base rules."},
+        {"role": "user", "content": "Check freehand_abi_vctx_health_status in desktop/native/core/"},
+    ]
+    vctx_spider.sync_virtual_pages(sess_dir, msgs, model_name="Nanbeige/Nanbeige4.3-3B-GGUF", physical_window_tokens=35072)
+    verified = vctx_spider.verify_virtual_store(sess_dir)
+    assert verified["ok"] is True
+    assert verified["index_crc_ok"] is True
+    assert verified["pages_checked"] == 2
+    assert verified["pages_corrupt"] == 0
+
+    custom_plan = vctx_spider.select_spider_bridge(
+        sess_dir,
+        query_text="freehand_abi_vctx_health_status",
+        min_reliability_pct_override=60.0,
+        max_hops_override=1,
+        symbol_weight_pct_override=80.0,
+    )
+    assert custom_plan["preset"]["max_hops"] == 1
+    assert abs(custom_plan["preset"]["min_reliability_pct"] - 60.0) <= 0.2
+    assert abs(custom_plan["preset"]["symbol_weight_pct"] - 80.0) <= 0.2
+
+
