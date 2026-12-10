@@ -182,3 +182,23 @@ def test_strata_local_preset_registered(tmp_path, monkeypatch):
     assert strata["config"]["api_base"] == "http://127.0.0.1:47831/v1"
     assert strata["config"]["api_key_env"] == "STRATA_API_KEY"
     assert strata["config"]["auth"] == "api_key"
+
+
+def test_compaction_summary_caps_effort_and_preserves_session_title(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from freehand import session
+    from freehand.runtime import compaction
+
+    local_agent = SimpleNamespace(cfg={"api_base": "http://127.0.0.1:47831/v1", "reasoning_effort": "max"})
+    cloud_agent = SimpleNamespace(cfg={"api_base": "https://api.openai.com/v1", "reasoning_effort": "max"})
+    assert compaction.SummaryRequest(local_agent).cfg["reasoning_effort"] == "none"
+    assert compaction.SummaryRequest(cloud_agent).cfg["reasoning_effort"] == "low"
+
+    sdir = tmp_path / "sess"
+    sdir.mkdir()
+    (sdir / "transcript.json").write_text(json.dumps([
+        {"role": "user", "content": compaction.PREFIX + "## Goal\nOld summary" + compaction.SUFFIX},
+        {"role": "user", "content": "Build the Python stats chart"},
+    ]), encoding="utf-8")
+    assert session.first_user_text(sdir) == "Build the Python stats chart"

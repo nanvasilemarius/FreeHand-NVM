@@ -38,8 +38,15 @@ class SummaryRequest:
     """Isolate the request input while sharing cancellation, transports and accounting with the real agent."""
 
     def __init__(self, agent: Any) -> None:
+        cfg = dict(agent.cfg)
+        effort = str(cfg.get("reasoning_effort") or "").lower()
+        api_base = str(cfg.get("api_base") or "").lower()
+        is_local = any(h in api_base for h in ("127.0.0.1", "localhost", "[::1]"))
+        if effort not in ("none", "off"):
+            # Summarization does not need deep/max reasoning chains that stall local models for minutes.
+            cfg["reasoning_effort"] = "none" if is_local else "low"
         object.__setattr__(self, "agent", agent)
-        object.__setattr__(self, "cfg", dict(agent.cfg))
+        object.__setattr__(self, "cfg", cfg)
         object.__setattr__(self, "items", [])
         object.__setattr__(self, "prompt", SYSTEM)
         object.__setattr__(self, "tools", [])

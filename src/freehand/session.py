@@ -776,7 +776,7 @@ def _transcript_items(d: Path) -> list[dict[str, Any]]:
 
 
 def first_user_text(d: Path) -> str:
-    """The person's first words in the session, without the context block that precedes them."""
+    """The person's first words in the session, without the context block or compaction prefix."""
     for it in _transcript_items(d):
         if it.get("role") == "user":
             content = it.get("content") or []
@@ -788,6 +788,8 @@ def first_user_text(d: Path) -> str:
             else:
                 text = ""
             text = text.rsplit("</context>", 1)[-1].strip()
+            if text.startswith("The conversation history before this point was compacted"):
+                continue
             return clip_title(text.splitlines()[0]) if text else ""
     return ""
 
