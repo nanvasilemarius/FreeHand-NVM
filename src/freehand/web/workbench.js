@@ -1188,12 +1188,141 @@
           m.cost += s.cost || 0; m.count += 1; m.priced = m.priced || s.cost_known !== false;
           models.set(s.model, m);
         }
-        if (!models.size) return;
-        result.append(el("h3", "", tr("By model", "按模型")), modelRing(models, cost));
-        if (found.some((s) => s.cost_known === false)) {
-          result.append(text(tr("Some models have no known price, so the totals leave them out.",
-            "部分模型没有已知价格，总计未包含它们。")));
+        if (models.size) {
+          result.append(el("h3", "", tr("By model", "按模型")), modelRing(models, cost));
+          if (found.some((s) => s.cost_known === false)) {
+            result.append(text(tr("Some models have no known price, so the totals leave them out.",
+              "部分模型没有已知价格，总计未包含它们。")));
+          }
         }
+
+        // Local Energy & Bill-Based Electricity Cost Estimator (never assumes static $/kWh or grid-only power).
+        const ENERGY_KEY = "freehand.energy_prefs.v1";
+        let ep = {
+          mode: "self_producer",
+          currency: "RON",
+          gridSharePct: 0,
+          storageKwh: 128,
+          avgWatts: 120,
+          avgTokPerSec: 35,
+          bills: [{ amt: "", kwh: "" }, { amt: "", kwh: "" }, { amt: "", kwh: "" }, { amt: "", kwh: "" }, { amt: "", kwh: "" }],
+        };
+        try {
+          const raw = localStorage.getItem(ENERGY_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") ep = { ...ep, ...parsed };
+            if (!Array.isArray(ep.bills) || ep.bills.length !== 5) {
+              ep.bills = Array.from({ length: 5 }, (_, i) => (parsed?.bills?.[i] || { amt: "", kwh: "" }));
+            }
+          }
+        } catch {}
+        const saveEp = () => { try { localStorage.setItem(ENERGY_KEY, JSON.stringify(ep)); } catch {} };
+
+        const energyCard = el("div", "energy-card");
+        const eHead = el("div", "energy-head");
+        eHead.append(el("h3", "", tr("Local energy & electricity cost estimator", "本地能耗与电费估算器")));
+        const eSummary = el("div", "energy-summary");
+        const recalcEnergy = () => {
+          let sumAmt = 0, sumKwh = 0, validBills = 0;
+          for (const b of ep.bills) {
+            const a = Number(b.amt);
+            const k = Number(b.kwh);
+            if (a > 0 && k > 0) { sumAmt += a; sumKwh += k; validBills += 1; }
+          }
+          const effRate = sumKwh > 0 ? (sumAmt / sumKwh) : 0;
+          const tps = Math.max(1, Number(ep.avgTokPerSec) || 35);
+          const watts = Math.max(5, Number(ep.avgWatts) || 120);
+          // Prefill typically runs ~4-6x faster than decode; count only non-cached input tokens + output tokens.
+          const uncachedIn = Math.max(0, totalInput - totalCached);
+          const activeSec = (totalOutput / tps) + (uncachedIn / (tps * 5));
+          const estKwh = (activeSec / 3600) * (watts / 1000);
+          const share = Math.max(0, Math.min(100, Number(ep.gridSharePct) || 0)) / 100;
+          const gridCost = estKwh * share * effRate;
+          const mkStat = (lbl, val) => {
+            const b = el("div", "usage-stat");
+            b.append(el("span", "", lbl), el("b", "", val));
+            return b;
+          };
+          const rateText = validBills > 0
+            ? `${effRate.toFixed(3)} ${ep.currency}/kWh (${validBills}/5)`
+            : tr("Enter 1–5 bills", "输入 1–5 期账单");
+          const costText = share === 0
+            ? `0.00 ${ep.currency} (${tr("Self-produced (0% grid import)", "自发电（0% 电网购电）")})`
+            : (validBills > 0 ? `${gridCost.toFixed(3)} ${ep.currency}` : `— ${ep.currency}`);
+          eSummary.replaceChildren(
+            mkStat(tr("Effective tariff", "实际平均电价"), rateText),
+            mkStat(tr("Estimated inference energy", "估算推理耗电"), `${estKwh.toFixed(4)} kWh`),
+            mkStat(tr("Estimated grid cost", "估算电网电费"), costText),
+          );
+        };
+
+        const modeSel = select([
+          ["self_producer", tr("Self-Producer (Solar / Battery)", "自发电（光伏 / 储能电池）")],
+          ["grid_bills", tr("Grid Tariff (Latest 1–5 bills)", "电网电价（近 1–5 期账单）")],
+        ], ep.mode, (v) => {
+          ep.mode = v;
+          if (v === "self_producer" && Number(ep.gridSharePct) === 100) { ep.gridSharePct = 0; shareInp.value = "0"; }
+          if (v === "grid_bills" && Number(ep.gridSharePct) === 0) { ep.gridSharePct = 100; shareInp.value = "100"; }
+          saveEp(); recalcEnergy();
+        });
+        const curSel = select(
+          ["RON", "EUR", "USD", "GBP", "PLN", "SEK", "JPY", "INR", "IDR", "AED", "CNY"].map((c) => [c, c]),
+          ep.currency, (v) => { ep.currency = v; saveEp(); recalcEnergy(); },
+        );
+        const mkField = (lbl, ctrl) => {
+          const w = el("label", "rg-field");
+          w.append(el("span", "", lbl), ctrl);
+          return w;
+        };
+        const shareInp = textBox(String(ep.gridSharePct), "number", "0..100");
+        shareInp.min = "0"; shareInp.max = "100"; shareInp.step = "5";
+        shareInp.addEventListener("input", () => { ep.gridSharePct = Number(shareInp.value || 0); saveEp(); recalcEnergy(); });
+        const storageInp = textBox(String(ep.storageKwh), "number", "128");
+        storageInp.min = "0"; storageInp.max = "10000"; storageInp.step = "1";
+        storageInp.addEventListener("input", () => { ep.storageKwh = Number(storageInp.value || 0); saveEp(); });
+        const wattsInp = textBox(String(ep.avgWatts), "number", "120");
+        wattsInp.min = "5"; wattsInp.max = "2000"; wattsInp.step = "5";
+        wattsInp.addEventListener("input", () => { ep.avgWatts = Number(wattsInp.value || 120); saveEp(); recalcEnergy(); });
+        const tpsInp = textBox(String(ep.avgTokPerSec), "number", "35");
+        tpsInp.min = "1"; tpsInp.max = "1000"; tpsInp.step = "1";
+        tpsInp.addEventListener("input", () => { ep.avgTokPerSec = Number(tpsInp.value || 35); saveEp(); recalcEnergy(); });
+
+        const eGrid = el("div", "energy-grid");
+        eGrid.append(
+          mkField(tr("Power source", "电源模式"), modeSel),
+          mkField(tr("Currency", "货币"), curSel),
+          mkField(tr("Grid import share (%)", "电网购电比例 (%)"), shareInp),
+          mkField(tr("Battery storage (kWh)", "储能容量 (kWh)"), storageInp),
+          mkField(tr("Avg inference load (W)", "平均推理功耗 (W)"), wattsInp),
+          mkField(tr("Avg speed (tok/s)", "平均速度 (tok/s)"), tpsInp),
+        );
+
+        const billsBox = el("div", "energy-bills");
+        for (let i = 0; i < 5; i += 1) {
+          const row = el("div", "energy-bill-row");
+          const aInp = textBox(String(ep.bills[i]?.amt ?? ""), "number", `#${i + 1} ${ep.currency}`);
+          aInp.min = "0"; aInp.step = "0.01";
+          const kInp = textBox(String(ep.bills[i]?.kwh ?? ""), "number", `#${i + 1} kWh`);
+          kInp.min = "0"; kInp.step = "0.1";
+          aInp.addEventListener("input", () => { ep.bills[i] = { ...ep.bills[i], amt: aInp.value }; saveEp(); recalcEnergy(); });
+          kInp.addEventListener("input", () => { ep.bills[i] = { ...ep.bills[i], kwh: kInp.value }; saveEp(); recalcEnergy(); });
+          row.append(aInp, kInp);
+          billsBox.append(row);
+        }
+        const billsDetails = disclosure(tr("Latest 1–5 electricity bills (Amount & kWh)", "最近 1–5 期电费账单（金额与 kWh）"), billsBox);
+        recalcEnergy();
+        energyCard.append(
+          eHead,
+          eSummary,
+          eGrid,
+          billsDetails,
+          el("div", "energy-note", tr(
+            "Rough estimate only — actual household consumption fluctuates every hour/day depending on appliances, solar output, and battery state. Use a smart plug or inverter telemetry for exact metering.",
+            "仅为粗略估算——实际家庭用电会随家电、光照与储能状态按小时/天波动。如需精确计量请以智能插座或逆变器遥测为准。",
+          )),
+        );
+        result.append(energyCard);
       };
       // asked apart from the totals: a service may take seconds to answer, and the page should not wait for it
       const limitsBox = el("div", "usage-limits-slot");
@@ -3781,12 +3910,12 @@
           keepDraft(); saveDrafts(); await window.freehandStorage.flush(); await desktop.restartService();
         }
       })));
-      if (desktop?.checkUpdates) help.push(card(tr("Updates", "更新"), "", button(tr("Check for updates", "检查更新"),
-        async () => {
-          const result = await desktop.checkUpdates();
-          const msg = typeof result === "string" ? result : (result?.message || tr("Checked for updates", "已检查更新"));
-          toast(msg);
-        })));
+      help.push(card(
+        tr("Custom Fork Build (FreeHand-NVM)", "自定义分支构建（FreeHand-NVM）"),
+        tr("Upstream auto-updates are disabled to protect local C99 native modifications. Update manually via git pull and desktop/native/build.ps1.",
+          "已禁用上游自动更新以保护本地 C99 原生改动。请通过 git pull 与 desktop/native/build.ps1 手动更新。"),
+        value(tr("Manual Git updates", "手动 Git 更新")),
+      ));
       const config = card(tr("Configuration", "配置"), data.config_ok ? "" : data.config_error,
         value(data.config_ok ? tr("Valid", "有效") : tr("Invalid", "无效")));
       if (!data.config_ok) config.append(button(tr("Back up and reset…", "备份并重置…"), async () => {

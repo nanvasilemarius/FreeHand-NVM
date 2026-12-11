@@ -246,7 +246,8 @@ function toast(text, action = null, mark = null) {
     badge.append(icon("check"));
     node.append(badge);
   }
-  node.append(el("span", "toast-message", cap(text)));
+  const localizedText = window.freehandTranslate ? window.freehandTranslate(String(text ?? "")) : text;
+  node.append(el("span", "toast-message", cap(localizedText)));
   let timer;
   const pause = () => clearTimeout(timer);
   const leave = () => {

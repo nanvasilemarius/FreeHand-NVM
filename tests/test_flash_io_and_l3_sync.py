@@ -481,10 +481,15 @@ def test_context_panel_i18n_completeness_and_manual_tooltips():
 
     repo_root = Path(__file__).resolve().parent.parent
     wb_js = (repo_root / "src" / "freehand" / "web" / "workbench.js").read_text(encoding="utf-8")
+    app_js = (repo_root / "src" / "freehand" / "web" / "app.js").read_text(encoding="utf-8")
     assert "maskBtn.title =" in wb_js
     assert "pruneBtn.title =" in wb_js
     assert "handoffBtn.title =" in wb_js
     assert "Manual context actions guide" in wb_js
+    assert "Local energy & electricity cost estimator" in wb_js
+    assert "Custom Fork Build (FreeHand-NVM)" in wb_js
+    assert "desktop?.checkUpdates" not in wb_js
+    assert "window.freehandTranslate" in app_js
 
     node_bin = shutil.which("node")
     if not node_bin:
@@ -509,6 +514,11 @@ const keys = [
   'Cutoff: Preset', 'Hops: Preset', 'Symbol: Preset',
   'How it works', 'Range & Recommended', 'Influences', 'What to expect',
   'Auto-Calibration & Safeguards', 'Auto-Calibrate with Safeguards',
+  'Used / Window', 'Prefix cache', 'Mask break-even', '0 turns (cold)',
+  'Applied C99 safeguarded auto-calibration across Context, Spider, Resource Guard, and Summary.',
+  'Local energy & electricity cost estimator', 'Self-Producer (Solar / Battery)',
+  'Grid Tariff (Latest 1–5 bills)', 'Latest 1–5 electricity bills (Amount & kWh)',
+  'Custom Fork Build (FreeHand-NVM)', 'Manual Git updates',
   'Replaces raw tool outputs older than the 6 newest turns (>400 chars) with compact 1-line pointers. Full logs remain saved in log/outputs/. Best run when cache is COLD.',
   'Truncates oversized historical tool outputs above 4,000 characters while keeping the 4 newest turns intact. Reduces L1 prompt pressure without deleting recent context.',
   'Generates and copies a structured Markdown checkpoint (goal, modified files, focus, next steps) to paste into a fresh conversation with $0 KV cache impact.',
