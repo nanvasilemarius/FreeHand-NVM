@@ -1754,7 +1754,10 @@ function showEvent(ev) {
       log.querySelector(".welcome")?.remove();
       closeBlocks();
       endGroup();
-      if (!view.replaying) removeWaiting(ev);
+      if (!view.replaying) {
+        if (ev.state) setState(ev.state);
+        else removeWaiting(ev);
+      }
       if (view.sentPics && !ev.queued && !ev.pics) { ev = { ...ev, pics: view.sentPics }; view.sentPics = null; }
       if (!ev.queued) {
         foldTurn(before);
@@ -4456,11 +4459,12 @@ function waitingNode(entry) {
   node.dataset.mode = entry.mode || "";
   if (entry.id) node.dataset.id = entry.id;
   const details = el("details"), summary = el("summary");
-  const how = entry.mode === "queue" ? "Queued for after this turn" : "Waiting to be sent";
+  const how = entry.mode === "queue" ? "Queued for after this turn" : "Waiting for next model step";
+  const badgeTxt = entry.mode === "queue" ? "After turn" : "Next step";
   const message = splitMessageFiles(entry.text);
   const preview = message.text.split("\n")[0]
     || [...message.files, ...(entry.images || [])].map((file) => file.name).join(", ") || "Attached files";
-  summary.append(el("span", "queue-preview", preview));
+  summary.append(el("span", "tag", badgeTxt), el("span", "queue-preview", preview));
   summary.setAttribute("aria-label", how + ": " + preview);
   details.addEventListener("toggle", () => {
     summary.setAttribute("aria-label", details.open ? "Collapse queued message" : how + ": " + preview);

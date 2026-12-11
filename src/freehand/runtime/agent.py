@@ -2026,10 +2026,16 @@ class Agent:
             self._check_cancel()
             self.load_transcript_if_edited()
             self.flush_notes()
+            delivered_any = False
             for text, images in self.take_pending():
                 self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
                 self.journal("user", text=text, queued=True, images=len(images))
+                self.log_event("INFO", "harness", "Delivered queued follow-up message to model",
+                               chars=len(text), images=len(images))
                 self.observe("delivered", text=text, images=images)
+                delivered_any = True
+            if delivered_any:
+                self.save_transcript()
             m["turn"] += 1
             if not overflow_compacted:
                 self.compact_context()

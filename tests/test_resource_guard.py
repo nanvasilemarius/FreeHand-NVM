@@ -203,3 +203,24 @@ def test_compaction_summary_caps_effort_and_preserves_session_title(tmp_path):
         {"role": "user", "content": "Build the Python stats chart"},
     ]), encoding="utf-8")
     assert session.first_user_text(sdir) == "Build the Python stats chart"
+
+
+def test_undelivered_steer_messages_are_returned_and_inbox_cleared(tmp_path, monkeypatch):
+    from freehand import control, session
+
+    monkeypatch.setattr(session.auth, "home", lambda: tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    sdir = session.create(proj, interactive=True, overrides={"provider": "openai-chat", "api_base": "http://127.0.0.1:47831/v1", "auth": "none"})
+    c = control.Controller(sdir, proj)
+    events: list[dict] = []
+    c.emit = lambda ev: events.append(ev)  # type: ignore[method-assign]
+    c.turn = lambda text, images: False    # type: ignore[method-assign]
+    c.agent.queue_message("use python 3.15 please", [])
+    c.waiting.append({"id": "q1", "text": "use python 3.15 please", "mode": "steer", "images": []})
+    c.queued.append("use python 3.15 please")
+    c.work("initial prompt", [])
+    returned = [e for e in events if e.get("type") == "returned"]
+    assert returned and "use python 3.15 please" in returned[0]["texts"]
+    assert c.agent.take_pending() == []
+    assert c.waiting == [] and c.queued == []

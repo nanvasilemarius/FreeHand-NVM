@@ -496,7 +496,8 @@ class Controller:
                 entry = self.forget_waiting(text, "steer")
                 pictures = [export.store_image(self.dir, base64.b64decode(p["image_url"].split(",", 1)[1])).name
                             for p in data.get("images", [])]
-            self.emit({"type": "user", "text": text, "queued": True,
+                st = self.state()
+            self.emit({"type": "user", "text": text, "queued": True, "state": st,
                        "queue_id": entry.get("id") if entry else None, "images": len(pictures), "pictures": pictures})
         elif kind == "retry":
             self._said = ""                               # the call streams the whole reply again
@@ -668,12 +669,19 @@ class Controller:
                 self.mine()
                 self.busy = False
                 self.stopping = False
-                if self.deferred:
-                    # A failed turn must not silently discard the follow-ups it never started.
-                    self.emit({"type": "returned", "texts": [text for text, _ in self.deferred],
-                               "images": [{"name": name, "data": base64.b64encode(data).decode("ascii"),
-                                           "url": (image_part(data) or {}).get("image_url")}
-                                          for _, images in self.deferred for name, data in images]})
+                undelivered_steer = self.agent.take_pending()
+                returned_texts = [t for t, _ in undelivered_steer] + [t for t, _ in self.deferred]
+                returned_images = [
+                    {"name": "image", "data": p["image_url"].split(",", 1)[1], "url": p["image_url"]}
+                    for _, parts in undelivered_steer for p in parts if isinstance(p, dict) and "," in str(p.get("image_url", ""))
+                ] + [
+                    {"name": name, "data": base64.b64encode(data).decode("ascii"),
+                     "url": (image_part(data) or {}).get("image_url")}
+                    for _, images in self.deferred for name, data in images
+                ]
+                if returned_texts:
+                    # A failed or stopped turn must never silently drop undelivered steer or deferred messages.
+                    self.emit({"type": "returned", "texts": returned_texts, "images": returned_images})
                 self.queued.clear()
                 self.waiting.clear()
                 self.deferred.clear()
