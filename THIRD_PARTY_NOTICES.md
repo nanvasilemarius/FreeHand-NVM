@@ -175,8 +175,12 @@ SOFTWARE.
 ## 6. MiniMax MFlashKV (Architectural Design Inspiration)
 
 - **Referenced by:** `desktop/native/core/freehand_flash_io.{h,c}` and `src/freehand/runtime/flash_io.py`
-- **Source:** https://github.com/MiniMax-AI/MFlashKV — `include/mflashkv/batch.hpp`, `target/nvme_qos.h`,
-  and `target/dma_slots.h`
+- **Source:** https://github.com/MiniMax-AI/MFlashKV (https://github.com/MiniMax-AI/MFlashKV.git)
+  - Paper: https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf
+  - Batch & IoStatus layout: https://github.com/MiniMax-AI/MFlashKV/blob/main/include/mflashkv/batch.hpp
+  - IoLink API & Fused/Pipelined policies: https://github.com/MiniMax-AI/MFlashKV/blob/main/API_IOLINK.md
+  - WRR QoS arbitration: https://github.com/MiniMax-AI/MFlashKV/blob/main/target/nvme_qos.h
+  - Checked 4 KiB extent slicing: https://github.com/MiniMax-AI/MFlashKV/blob/main/target/dma_slots.h
 - **Changes:** Clean-room, hardware-agnostic reimplementation in freestanding MISRA-C:2023 ISO C99 and pure
   Python 3.9+ stdlib for filesystem-safe L3 backing stores (no Linux kernel module, CUDA, or raw NVMe LBA code
   is included). Architectural patterns adapted include 2-phase wave batching (Fused vs Pipelined read policies),
