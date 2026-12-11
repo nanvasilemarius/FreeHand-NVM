@@ -32,32 +32,36 @@ import struct
 from typing import Any
 
 try:
+    from . import flash_io as _flash_io
     from . import native_core
     from .vctx_presets import Q15_ONE, resolve_spider_preset
     from .vctx_store import (
         FNV64_OFFSET_BASIS,
         FNV64_PRIME,
         MASK_U64,
-        append_page_payload,
+        append_page_payloads_batch,
         atomic_write_bytes,
         compute_fnv64a_bytes,
         load_index_bytes,
         read_verified_page_payload,
+        read_verified_pages_batch,
         vctx_data_path,
         vctx_index_path,
     )
 except ImportError:
+    import flash_io as _flash_io  # type: ignore[no-redef]
     import native_core  # type: ignore[no-redef]
     from vctx_presets import Q15_ONE, resolve_spider_preset  # type: ignore[no-redef]
     from vctx_store import (  # type: ignore[no-redef]
         FNV64_OFFSET_BASIS,
         FNV64_PRIME,
         MASK_U64,
-        append_page_payload,
+        append_page_payloads_batch,
         atomic_write_bytes,
         compute_fnv64a_bytes,
         load_index_bytes,
         read_verified_page_payload,
+        read_verified_pages_batch,
         vctx_data_path,
         vctx_index_path,
     )
@@ -543,17 +547,33 @@ def deserialize_vctx_index(raw_bytes: bytes) -> tuple[list[dict[str, Any]], int,
 
 
 def _message_text_and_tokens(msg: dict[str, Any]) -> tuple[str, int]:
-    role = str(msg.get("role", ""))
+    role = str(msg.get("role") or msg.get("type") or "")
     parts: list[str] = [role]
     content = msg.get("content", "")
-    if isinstance(content, str):
+    if isinstance(content, str) and content:
         parts.append(content)
     elif isinstance(content, list):
         for item in content:
             if isinstance(item, dict):
-                parts.append(str(item.get("text") or item.get("content") or ""))
-            else:
+                blk_txt = item.get("text") or item.get("content") or item.get("thinking")
+                if isinstance(blk_txt, str) and blk_txt:
+                    parts.append(blk_txt)
+                elif item.get("input") is not None:
+                    parts.append(json.dumps(item.get("input"), sort_keys=True, ensure_ascii=False))
+            elif item:
                 parts.append(str(item))
+    output_val = msg.get("output")
+    if isinstance(output_val, str) and output_val:
+        parts.append(output_val)
+    if msg.get("type") == "function_call":
+        if msg.get("name"):
+            parts.append(str(msg.get("name")))
+        if msg.get("arguments"):
+            parts.append(str(msg.get("arguments")))
+    for extra_key in ("reasoning_content", "reasoning"):
+        extra_val = msg.get(extra_key)
+        if isinstance(extra_val, str) and extra_val:
+            parts.append(extra_val)
     for tc in msg.get("tool_calls") or []:
         if isinstance(tc, dict):
             fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
@@ -588,10 +608,15 @@ def sync_virtual_pages(
     by_hash: dict[str, dict[str, Any]] = {
         str(p["content_hash"]): p for p in existing_pages if p.get("content_hash")
     }
+    by_page_id: dict[int, dict[str, Any]] = {
+        int(p["page_id"]): p for p in existing_pages if int(p.get("page_id", 0)) > 0
+    }
+    explicit_pins = user_pinned_pages is not None
     pinned_set = set(user_pinned_pages or ())
     micro_threshold = int(preset["micro_offload_tokens"])
     pages: list[dict[str, Any]] = []
-    new_appends = 0
+    pending_appends: list[tuple[int, str, bytes]] = []
+    pending_by_hash: dict[str, int] = {}
     bounded_msgs = messages[:VCTX_MAX_PAGES]
     total_msgs = len(bounded_msgs)
 
@@ -601,32 +626,58 @@ def sync_virtual_pages(
         content_hash = hashlib.sha256(canonical_bytes).hexdigest()[:32]
         text_body, token_est = _message_text_and_tokens(msg)
         role = str(msg.get("role", ""))
-        tier = 0 if (idx == 0 or role == "system") else (2 if role == "tool" else 1)
+        item_type = str(msg.get("type", ""))
+        is_tool = (role == "tool") or (item_type == "function_call_output")
+        tier = 0 if (idx == 0 or role == "system") else (2 if is_tool else 1)
+        prior_same_id = by_page_id.get(page_id)
         flags = FLAG_L2_RAM | FLAG_L3_SSD
         if idx == 0 or role == "system":
             flags |= FLAG_PINNED_BASE
-        if page_id in pinned_set:
+        if explicit_pins:
+            if page_id in pinned_set:
+                flags |= FLAG_USER_PINNED
+        elif prior_same_id is not None and (int(prior_same_id.get("flags", 0)) & FLAG_USER_PINNED):
             flags |= FLAG_USER_PINNED
-        if role == "tool" and token_est >= micro_threshold:
+        if is_tool and token_est >= micro_threshold:
             flags |= FLAG_MICRO_OFFLOADED
-        is_stub = ("[L3 SSD page #" in text_body) or ("[SSD block #" in text_body)
+        is_stub = _flash_io.is_archived_stub_text(text_body)
         if is_stub:
             flags |= FLAG_PAGED_OUT
         else:
             flags |= FLAG_L1_GPU
 
-        prev = by_hash.get(content_hash)
-        if prev is not None and int(prev.get("payload_bytes_u32", 0)) == len(canonical_bytes):
-            offset = int(prev["payload_offset_u64"])
-            byte_len = int(prev["payload_bytes_u32"])
-            crc64 = int(prev["payload_crc64"])
-            kw_bloom = int(prev["keyword_bloom_u64"])
-            sym_bloom = int(prev["symbol_bloom_u64"])
+        # Never overwrite an archived page's L3 payload pointer, CRC64, token count, or Blooms with a stub!
+        if is_stub and prior_same_id is not None and int(prior_same_id.get("payload_bytes_u32", 0)) > 0:
+            offset = int(prior_same_id["payload_offset_u64"])
+            byte_len = int(prior_same_id["payload_bytes_u32"])
+            crc64 = int(prior_same_id["payload_crc64"])
+            content_hash = str(prior_same_id["content_hash"])
+            kw_bloom = int(prior_same_id["keyword_bloom_u64"])
+            sym_bloom = int(prior_same_id["symbol_bloom_u64"])
+            token_est = max(token_est, int(prior_same_id.get("token_count", 0)))
+            last_access = int(prior_same_id.get("last_access_turn", page_id)) or page_id
         else:
-            offset, byte_len, crc64 = append_page_payload(session_dir, canonical_bytes)
-            kw_bloom = compute_keyword_bloom(text_body)
-            sym_bloom = compute_symbol_bloom(text_body)
-            new_appends += 1
+            prev = by_hash.get(content_hash)
+            last_access = (
+                int(prior_same_id.get("last_access_turn", page_id))
+                if prior_same_id is not None and str(prior_same_id.get("content_hash")) == content_hash
+                else max(page_id, total_msgs)
+            )
+            if prev is not None and int(prev.get("payload_bytes_u32", 0)) == len(canonical_bytes):
+                offset = int(prev["payload_offset_u64"])
+                byte_len = int(prev["payload_bytes_u32"])
+                crc64 = int(prev["payload_crc64"])
+                kw_bloom = int(prev["keyword_bloom_u64"])
+                sym_bloom = int(prev["symbol_bloom_u64"])
+            else:
+                offset = 0
+                byte_len = len(canonical_bytes)
+                crc64 = 0
+                kw_bloom = compute_keyword_bloom(text_body)
+                sym_bloom = compute_symbol_bloom(text_body)
+                if content_hash not in pending_by_hash:
+                    pending_by_hash[content_hash] = len(pending_appends)
+                    pending_appends.append((idx, content_hash, canonical_bytes))
 
         base_imp = 31130 if (flags & (FLAG_PINNED_BASE | FLAG_USER_PINNED)) else (13107 if tier == 2 else 19661)
         pages.append({
@@ -639,13 +690,29 @@ def sync_virtual_pages(
             "symbol_bloom_u64": sym_bloom,
             "payload_offset_u64": offset,
             "payload_bytes_u32": byte_len,
-            "last_access_turn": page_id,
+            "last_access_turn": last_access,
             "payload_crc64": crc64,
             "spider_target_id": [0, 0, 0, 0],
             "spider_weight_q15": [0, 0, 0, 0],
             "base_importance_q15": base_imp,
             "sync_generation_u32": sync_epoch + 1,
         })
+
+    new_appends = len(pending_appends)
+    if pending_appends:
+        appended_meta = append_page_payloads_batch(
+            session_dir, [raw for _, _, raw in pending_appends], sync_dat=True
+        )
+        hash_to_meta: dict[str, tuple[int, int, int]] = {}
+        for (_, chash, _), meta in zip(pending_appends, appended_meta):
+            hash_to_meta[chash] = meta
+        for page in pages:
+            chash = str(page["content_hash"])
+            if page["payload_crc64"] == 0 and chash in hash_to_meta:
+                off, blen, crc = hash_to_meta[chash]
+                page["payload_offset_u64"] = off
+                page["payload_bytes_u32"] = blen
+                page["payload_crc64"] = crc
 
     wired_pages, wire_engine = wire_spider_web(
         pages,
@@ -663,6 +730,7 @@ def sync_virtual_pages(
     return {
         "engine": wire_engine if wire_engine == codec_engine else codec_engine,
         "abi_version": native_core.native_abi_version(),
+        "flash_io": _flash_io.flash_io_status_snapshot(),
         "sync_epoch": next_epoch,
         "page_count": len(wired_pages),
         "l1_gpu_pages": l1_gpu_pages,
@@ -774,6 +842,8 @@ def select_spider_bridge(
             **page,
             "staged": bool(staged),
             "layer": "L1_GPU" if staged else "L3_SSD",
+            "is_paged_out": bool(flags_val & FLAG_PAGED_OUT),
+            "resident_layer": "L3_SSD" if (flags_val & FLAG_PAGED_OUT) else "L1_GPU",
             "micro_offloaded": bool(flags_val & FLAG_MICRO_OFFLOADED),
             "crc64_hex": f"{int(page.get('payload_crc64', 0)):016x}"[:10],
             "reliability_q15": int(rel_val),
@@ -785,6 +855,7 @@ def select_spider_bridge(
         "engine": engine,
         "abi_version": native_core.native_abi_version(),
         "health": native_core.vctx_health_status_native(),
+        "flash_io": _flash_io.flash_io_status_snapshot(),
         "sync_epoch": sync_epoch,
         "query": query_text,
         "preset": preset,
@@ -987,17 +1058,19 @@ def auto_offload_if_needed(
 
 
 def verify_virtual_store(session_dir: Path) -> dict[str, Any]:
-    """Audit L3 FHVC v1 dual-CRC64 index, every page's FNV-64a payload checksum, and C99 BSS canaries."""
+    """Audit L3 FHVC v1 dual-CRC64 index, wave-batched FNV-64a payloads, and C99 BSS canaries."""
     health = native_core.vctx_health_status_native()
+    flash_health = _flash_io.flash_io_status_snapshot()
     raw = load_index_bytes(session_dir)
     if not raw:
         return {
-            "ok": bool(health["bss_canaries_ok"]),
+            "ok": bool(health["bss_canaries_ok"]) and bool(flash_health.get("bss_canaries_ok", True)),
             "index_present": False,
             "index_crc_ok": True,
             "pages_checked": 0,
             "pages_corrupt": 0,
             "health": health,
+            "flash_io": flash_health,
         }
     decoded = deserialize_vctx_index(raw)
     if decoded is None:
@@ -1008,20 +1081,36 @@ def verify_virtual_store(session_dir: Path) -> dict[str, Any]:
             "pages_checked": 0,
             "pages_corrupt": 0,
             "health": health,
+            "flash_io": flash_health,
         }
     pages, sync_epoch, codec_engine = decoded
+    hi_ids = {
+        int(p["page_id"])
+        for p in pages
+        if (int(p.get("flags", 0)) & (FLAG_PINNED_BASE | FLAG_USER_PINNED)) != 0
+    }
+    _, statuses, flash_report = read_verified_pages_batch(
+        session_dir,
+        pages,
+        high_priority_ids=hi_ids,
+        operation=_flash_io.OP_VERIFY,
+        read_policy=_flash_io.POLICY_FUSED,
+    )
     corrupt_ids: list[int] = []
-    for page in pages:
-        payload = read_verified_page_payload(
-            session_dir,
-            payload_offset_u64=int(page["payload_offset_u64"]),
-            payload_bytes_u32=int(page["payload_bytes_u32"]),
-            expected_crc64=int(page["payload_crc64"]),
-        )
-        if payload is None:
-            corrupt_ids.append(int(page["page_id"]))
+    bounds_err_ids: list[int] = []
+    io_err_ids: list[int] = []
+    for st in statuses:
+        code = int(st.get("code", _flash_io.CODE_NOT_COMPLETED))
+        pid = int(st.get("request_id", 0))
+        if code != _flash_io.CODE_SUCCESS:
+            corrupt_ids.append(pid)
+            if code == _flash_io.CODE_BOUNDS_ERR:
+                bounds_err_ids.append(pid)
+            elif code == _flash_io.CODE_IO_ERR:
+                io_err_ids.append(pid)
+    canaries_ok = bool(health["bss_canaries_ok"]) and bool(flash_report.get("bss_canaries_ok", True))
     return {
-        "ok": bool(health["bss_canaries_ok"]) and len(corrupt_ids) == 0,
+        "ok": canaries_ok and len(corrupt_ids) == 0,
         "index_present": True,
         "index_crc_ok": True,
         "sync_epoch": sync_epoch,
@@ -1029,7 +1118,10 @@ def verify_virtual_store(session_dir: Path) -> dict[str, Any]:
         "pages_checked": len(pages),
         "pages_corrupt": len(corrupt_ids),
         "corrupt_page_ids": corrupt_ids[:20],
+        "bounds_error_page_ids": bounds_err_ids[:20],
+        "io_error_page_ids": io_err_ids[:20],
         "health": health,
+        "flash_io": flash_report,
     }
 
 
@@ -1048,3 +1140,26 @@ def read_virtual_page(session_dir: Path, page_id: int) -> dict[str, Any] | None:
     if msg is None:
         return None
     return {"page": page, "message": msg}
+
+
+def read_virtual_pages_batch(
+    session_dir: Path,
+    page_ids: list[int],
+    *,
+    high_priority_ids: set[int] | None = None,
+    read_policy: int = _flash_io.POLICY_FUSED,
+) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Wave-batched L3 page-in for multiple 1-based page_ids with per-request fault isolation."""
+    pages, _, _ = load_virtual_pages(session_dir)
+    selected: list[dict[str, Any]] = []
+    for raw_pid in page_ids:
+        pid = int(raw_pid)
+        if 1 <= pid <= len(pages):
+            selected.append(pages[pid - 1])
+    return read_verified_pages_batch(
+        session_dir,
+        selected,
+        high_priority_ids=high_priority_ids,
+        operation=_flash_io.OP_READ,
+        read_policy=read_policy,
+    )

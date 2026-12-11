@@ -168,3 +168,42 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+
+---
+
+## 6. MiniMax MFlashKV (Architectural Design Inspiration)
+
+- **Referenced by:** `desktop/native/core/freehand_flash_io.{h,c}` and `src/freehand/runtime/flash_io.py`
+- **Source:** https://github.com/MiniMax-AI/MFlashKV — `include/mflashkv/batch.hpp`, `target/nvme_qos.h`,
+  and `target/dma_slots.h`
+- **Changes:** Clean-room, hardware-agnostic reimplementation in freestanding MISRA-C:2023 ISO C99 and pure
+  Python 3.9+ stdlib for filesystem-safe L3 backing stores (no Linux kernel module, CUDA, or raw NVMe LBA code
+  is included). Architectural patterns adapted include 2-phase wave batching (Fused vs Pipelined read policies),
+  per-request fault-isolated `IoStatus` codes, overflow-checked 4 KiB extent range validation, and Weighted
+  Round-Robin (WRR) High/Low QoS priority credit scheduling.
+- **License:** MIT License
+
+```text
+MIT License
+
+Copyright (c) 2026 MiniMax-AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -872,6 +872,109 @@ static bool freehand_test_token_estimator_utf8_code_and_base64(void)
     return freehand_token_estimator_canaries_healthy();
 }
 
+static bool freehand_test_flash_io_waves_wrr_and_fault_isolation(void)
+{
+    freehand_flash_io_request_t reqs[5];
+    freehand_flash_io_config_t cfg;
+    uint32_t order[5];
+    freehand_flash_io_extent_t extents[5];
+    freehand_flash_io_status_t statuses[5];
+    freehand_flash_io_report_t report;
+    uint32_t max_req = 0u;
+    uint32_t def_depth = 0u;
+    uint32_t page_b = 0u;
+    uint32_t canaries = 0u;
+    uint32_t feat = 0u;
+
+    if (freehand_abi_version() < 7u) {
+        return false;
+    }
+    if ((freehand_abi_flash_validate_range(0u, 512u, 4096u) != 1u)
+            || (freehand_abi_flash_validate_range(4000u, 512u, 4096u) != 0u)
+            || (freehand_abi_flash_validate_range(0xFFFFFFFFFFFFFF00ULL, 512u, 0xFFFFFFFFFFFFFFFFULL) != 0u)
+            || (freehand_abi_flash_validate_range(0u, 0u, 4096u) != 0u)) {
+        return false;
+    }
+    if ((freehand_flash_qos_validate(1u, 4u, 1u, &feat) != FREEHAND_STATUS_OK)
+            || (feat != ((3u << 24u) | (0u << 8u)))
+            || (freehand_flash_qos_validate(1u, 0u, 1u, &feat) == FREEHAND_STATUS_OK)
+            || (freehand_flash_qos_validate(2u, 1u, 1u, &feat) == FREEHAND_STATUS_OK)) {
+        return false;
+    }
+    (void)freehand_zero_memory(reqs, sizeof(reqs), sizeof(reqs));
+    (void)freehand_zero_memory(&cfg, sizeof(cfg), sizeof(cfg));
+    /* Req 0: Low priority @ 2048 (512B); Req 1: High @ 0 (512B); Req 2: High @ 512 (512B);
+     * Req 3: Out-of-bounds (isolated fault); Req 4: Low @ 2560 (512B). */
+    reqs[0].request_id = 10u;
+    reqs[0].priority_class = (uint32_t)FREEHAND_FLASH_QOS_LOW;
+    reqs[0].file_offset_u64 = 2048u;
+    reqs[0].payload_bytes_u32 = 512u;
+    reqs[1].request_id = 11u;
+    reqs[1].priority_class = (uint32_t)FREEHAND_FLASH_QOS_HIGH;
+    reqs[1].file_offset_u64 = 0u;
+    reqs[1].payload_bytes_u32 = 512u;
+    reqs[2].request_id = 12u;
+    reqs[2].priority_class = (uint32_t)FREEHAND_FLASH_QOS_HIGH;
+    reqs[2].file_offset_u64 = 512u;
+    reqs[2].payload_bytes_u32 = 512u;
+    reqs[3].request_id = 13u;
+    reqs[3].priority_class = (uint32_t)FREEHAND_FLASH_QOS_HIGH;
+    reqs[3].file_offset_u64 = 9000u;
+    reqs[3].payload_bytes_u32 = 512u;
+    reqs[4].request_id = 14u;
+    reqs[4].priority_class = (uint32_t)FREEHAND_FLASH_QOS_LOW;
+    reqs[4].file_offset_u64 = 2560u;
+    reqs[4].payload_bytes_u32 = 512u;
+
+    cfg.struct_size = (uint32_t)sizeof(cfg);
+    cfg.operation = (uint32_t)FREEHAND_FLASH_OP_VERIFY;
+    cfg.read_policy = (uint32_t)FREEHAND_FLASH_POLICY_FUSED;
+    cfg.wave_depth = 2u;
+    cfg.wrr_enabled = 1u;
+    cfg.wrr_high_credits = 2u;
+    cfg.wrr_low_credits = 1u;
+    cfg.coalesce_gap_bytes = 512u;
+    cfg.max_extent_bytes = 65536u;
+
+    if (freehand_abi_flash_plan_waves(
+            reqs, 5u, sizeof(reqs[0]), 8192u, &cfg, sizeof(cfg),
+            order, 5u, extents, 5u, sizeof(extents[0]),
+            statuses, 5u, sizeof(statuses[0]), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((report.total_requests != 5u) || (report.valid_requests != 4u)
+            || (report.rejected_requests != 1u) || (report.wave_count != 2u)
+            || (report.extent_count != 2u) || (report.coalesced_requests != 2u)
+            || (report.high_priority_count != 2u) || (report.low_priority_count != 2u)
+            || (report.bss_canaries_ok != 1u)
+            || (statuses[3].code != (uint32_t)FREEHAND_FLASH_CODE_BOUNDS_ERR)
+            || (statuses[1].wave_index != 0u) || (statuses[2].wave_index != 0u)
+            || (extents[0].file_offset_u64 != 0u) || (extents[0].read_bytes_u32 != 1024u)
+            || (extents[1].file_offset_u64 != 2048u) || (extents[1].read_bytes_u32 != 1024u)) {
+        return false;
+    }
+    /* Pipelined policy must emit 1 extent per valid request without merging. */
+    cfg.read_policy = (uint32_t)FREEHAND_FLASH_POLICY_PIPELINED;
+    if ((freehand_abi_flash_plan_waves(
+            reqs, 5u, sizeof(reqs[0]), 8192u, &cfg, sizeof(cfg),
+            order, 5u, extents, 5u, sizeof(extents[0]),
+            statuses, 5u, sizeof(statuses[0]), &report, sizeof(report))
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (report.extent_count != 4u) || (report.coalesced_requests != 0u)) {
+        return false;
+    }
+    if ((freehand_abi_flash_health_status(&max_req, &def_depth, &page_b, &canaries)
+            != (uint32_t)FREEHAND_STATUS_OK)
+            || (max_req != (uint32_t)FREEHAND_FLASH_MAX_REQUESTS)
+            || (def_depth != (uint32_t)FREEHAND_FLASH_DEFAULT_WAVE_DEPTH)
+            || (page_b != (uint32_t)FREEHAND_FLASH_PAGE_BYTES)
+            || (canaries != 1u)) {
+        return false;
+    }
+    return freehand_flash_io_canaries_healthy();
+}
+
 #if defined(_WIN32)
 static bool freehand_test_windows_pal_backend(void)
 {
@@ -1015,6 +1118,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_token_estimator_utf8_code_and_base64");
+
+    if (!freehand_test_flash_io_waves_wrr_and_fault_isolation()) {
+        freehand_write_test_line("FAIL: freehand_test_flash_io_waves_wrr_and_fault_isolation");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_flash_io_waves_wrr_and_fault_isolation");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

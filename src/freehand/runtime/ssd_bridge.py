@@ -31,17 +31,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import struct
 from pathlib import Path
 from typing import Any
 
 try:
     from . import cache_stack as _cache_stack
+    from . import flash_io as _flash_io
     from . import native_core as _native_core
+    from . import vctx_store as _vctx_store
 except ImportError:
     import cache_stack as _cache_stack  # type: ignore[no-redef]
+    import flash_io as _flash_io  # type: ignore[no-redef]
     import native_core as _native_core  # type: ignore[no-redef]
+    import vctx_store as _vctx_store  # type: ignore[no-redef]
 
 # Bitmask flags matching desktop/native/core/freehand_ssd_bridge.h exactly.
 FLAG_NONE = 0
@@ -292,79 +295,102 @@ def sync_session_blocks(
     dat_path = state_dir / "ssd_blocks.dat"
     next_generation = prev_generation + 1
     stack = _cache_stack.FlatCacheStack.build(system_prompt, tool_specifications, transcript_items)
+    existing_by_id: dict[int, dict[str, Any]] = {
+        int(e.get("block_id", 0)): e for e in existing_entries if int(e.get("block_id", 0)) > 0
+    }
     new_entries: list[dict[str, Any]] = []
+    pending_appends: list[tuple[str, bytes]] = []
+    pending_keys: set[str] = set()
 
-    with open(dat_path, "ab+") as dat_file:
-        dat_file.seek(0, os.SEEK_END)
-        for frame in stack.frames[: _native_core.MAXIMUM_OFFLINE_FRAMES]:
-            frame_index = int(frame["index"])
-            block_id = frame_index + 1
-            if frame_index == 0:
-                payload_obj: Any = {"kind": "system_and_tools", "prompt": system_prompt, "tools": tool_specifications}
+    for frame in stack.frames[: _native_core.MAXIMUM_OFFLINE_FRAMES]:
+        frame_index = int(frame["index"])
+        block_id = frame_index + 1
+        if frame_index == 0:
+            payload_obj: Any = {"kind": "system_and_tools", "prompt": system_prompt, "tools": tool_specifications}
+        else:
+            item_pos = frame_index - 1
+            payload_obj = transcript_items[item_pos] if 0 <= item_pos < len(transcript_items) else {}
+        canonical_text = _cache_stack.canonical_json(payload_obj)
+        encoded_payload = canonical_text.encode("utf-8")
+        content_hash_full = hashlib.sha256(encoded_payload).hexdigest()
+        content_key_32 = content_hash_full[:32]
+        is_archived_pointer = _flash_io.is_archived_stub_text(canonical_text)
+
+        # Never overwrite an already-archived full block's SSD offset with any VCTX or SSD stub!
+        prior_same_id = existing_by_id.get(block_id)
+        prior_user_pin = (
+            FLAG_USER_PINNED
+            if (prior_same_id is not None and (int(prior_same_id.get("flags", 0)) & FLAG_USER_PINNED))
+            else 0
+        )
+        if is_archived_pointer and prior_same_id is not None and int(prior_same_id.get("payload_bytes_u32", 0)) > 0:
+            payload_offset = int(prior_same_id["payload_offset_u64"])
+            payload_size = int(prior_same_id["payload_bytes_u32"])
+            payload_crc = int(prior_same_id["payload_crc64"])
+            stored_content_hash = str(prior_same_id["content_hash"])
+            stored_bloom = int(prior_same_id["keyword_bloom_u64"])
+            stored_tokens = max(int(frame["tokens"]), int(prior_same_id["token_count"]))
+            flags = FLAG_HOT_CLONED | FLAG_ARCHIVED_ON_SSD | prior_user_pin
+        else:
+            if content_key_32 in known_blobs:
+                payload_offset, payload_size, payload_crc = known_blobs[content_key_32]
             else:
-                item_pos = frame_index - 1
-                payload_obj = transcript_items[item_pos] if 0 <= item_pos < len(transcript_items) else {}
-            canonical_text = _cache_stack.canonical_json(payload_obj)
-            encoded_payload = canonical_text.encode("utf-8")
-            content_hash_full = hashlib.sha256(encoded_payload).hexdigest()
-            content_key_32 = content_hash_full[:32]
-            is_archived_pointer = "[SSD block #" in canonical_text or "[archived on SSD:" in canonical_text
+                payload_offset = 0
+                payload_size = len(encoded_payload)
+                payload_crc = 0
+                if content_key_32 not in pending_keys:
+                    pending_keys.add(content_key_32)
+                    pending_appends.append((content_key_32, encoded_payload))
+            stored_content_hash = content_key_32
+            stored_bloom = _cache_stack.compute_keyword_bloom(canonical_text)
+            stored_tokens = int(frame["tokens"])
+            flags = FLAG_HOT_CLONED | prior_user_pin | (FLAG_PINNED_BASE if block_id == 1 else FLAG_BRIDGED_TO_GPU)
 
-            # Never overwrite an already-archived full block's SSD offset with a stub pointer!
-            prior_same_id = next((e for e in existing_entries if int(e.get("block_id", 0)) == block_id), None)
-            if is_archived_pointer and prior_same_id is not None and int(prior_same_id.get("payload_bytes_u32", 0)) > 0:
-                payload_offset = int(prior_same_id["payload_offset_u64"])
-                payload_size = int(prior_same_id["payload_bytes_u32"])
-                payload_crc = int(prior_same_id["payload_crc64"])
-                stored_content_hash = str(prior_same_id["content_hash"])
-                stored_bloom = int(prior_same_id["keyword_bloom_u64"])
-                stored_tokens = max(int(frame["tokens"]), int(prior_same_id["token_count"]))
-                flags = FLAG_HOT_CLONED | FLAG_ARCHIVED_ON_SSD
-            else:
-                if content_key_32 in known_blobs:
-                    payload_offset, payload_size, payload_crc = known_blobs[content_key_32]
-                else:
-                    payload_offset = dat_file.tell()
-                    dat_file.write(encoded_payload)
-                    payload_size = len(encoded_payload)
-                    payload_crc = compute_payload_crc64(encoded_payload)
-                    known_blobs[content_key_32] = (payload_offset, payload_size, payload_crc)
-                stored_content_hash = content_key_32
-                stored_bloom = _cache_stack.compute_keyword_bloom(canonical_text)
-                stored_tokens = int(frame["tokens"])
-                flags = FLAG_HOT_CLONED | (FLAG_PINNED_BASE if block_id == 1 else FLAG_BRIDGED_TO_GPU)
+        new_entries.append({
+            "block_id": block_id,
+            "token_count": stored_tokens,
+            "tier": _TIER_TO_ID.get(str(frame.get("tier") or "history"), 1),
+            "flags": flags,
+            "content_hash": stored_content_hash,
+            "prefix_hash": str(frame.get("prefix_hash") or "")[:32],
+            "keyword_bloom_u64": stored_bloom,
+            "payload_offset_u64": payload_offset,
+            "payload_bytes_u32": payload_size,
+            "sync_generation_u32": next_generation,
+            "payload_crc64": payload_crc,
+        })
 
-            new_entries.append({
-                "block_id": block_id,
-                "token_count": stored_tokens,
-                "tier": _TIER_TO_ID.get(str(frame.get("tier") or "history"), 1),
-                "flags": flags,
-                "content_hash": stored_content_hash,
-                "prefix_hash": str(frame.get("prefix_hash") or "")[:32],
-                "keyword_bloom_u64": stored_bloom,
-                "payload_offset_u64": payload_offset,
-                "payload_bytes_u32": payload_size,
-                "sync_generation_u32": next_generation,
-                "payload_crc64": payload_crc,
-            })
+    if pending_appends:
+        appended = _flash_io.execute_batched_appends(
+            dat_path, [raw for _, raw in pending_appends], crc_fn=compute_payload_crc64, sync_dat=True
+        )
+        for (ckey, _), meta in zip(pending_appends, appended):
+            known_blobs[ckey] = meta
+        for entry in new_entries:
+            ckey = str(entry["content_hash"])
+            if entry["payload_crc64"] == 0 and ckey in known_blobs:
+                off, sz, crc = known_blobs[ckey]
+                entry["payload_offset_u64"] = off
+                entry["payload_bytes_u32"] = sz
+                entry["payload_crc64"] = crc
 
     idx_bytes = serialize_ssd_index(new_entries, sync_generation=next_generation)
-    idx_path = state_dir / "ssd_blocks.idx"
-    temp_path = idx_path.with_suffix(".idx.tmp")
-    temp_path.write_bytes(idx_bytes)
-    os.replace(temp_path, idx_path)
+    _vctx_store.atomic_write_bytes(state_dir / "ssd_blocks.idx", idx_bytes)
     return new_entries, next_generation
 
 
 def read_block_payload(state_dir: Path, block_entry: dict[str, Any]) -> Any | None:
-    """Directly seek+read one block from ssd_blocks.dat and verify its FNV-64 checksum."""
+    """Directly seek+read one block from ssd_blocks.dat with checked range and FNV-64 verification."""
     dat_path = state_dir / "ssd_blocks.dat"
     offset = int(block_entry.get("payload_offset_u64", 0))
     size = int(block_entry.get("payload_bytes_u32", 0))
     expected_crc = int(block_entry.get("payload_crc64", 0))
-    if not dat_path.is_file() or size <= 0:
+    if not dat_path.is_file() or offset < 0 or size <= 0 or size > _flash_io.FLASH_MAX_PAYLOAD_BYTES:
         return None
     try:
+        file_size = dat_path.stat().st_size
+        if not _flash_io.validate_range(offset, size, file_size):
+            return None
         with open(dat_path, "rb") as dat_file:
             dat_file.seek(offset)
             raw_bytes = dat_file.read(size)
@@ -376,6 +402,64 @@ def read_block_payload(state_dir: Path, block_entry: dict[str, Any]) -> Any | No
         return json.loads(raw_bytes.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None
+
+
+def read_blocks_batch(
+    state_dir: Path,
+    entries: list[dict[str, Any]],
+    *,
+    operation: int = _flash_io.OP_READ,
+    read_policy: int = _flash_io.POLICY_FUSED,
+) -> tuple[dict[int, Any], list[dict[str, Any]], dict[str, Any]]:
+    """Wave-batched, WRR QoS-scheduled single-FD verified read over ssd_blocks.dat."""
+    requests: list[dict[str, Any]] = []
+    for idx, entry in enumerate(entries):
+        flags = int(entry.get("flags", 0))
+        is_hi = (flags & (FLAG_PINNED_BASE | FLAG_USER_PINNED)) != 0
+        requests.append({
+            "request_id": int(entry.get("block_id", idx + 1)),
+            "priority_class": _flash_io.QOS_HIGH if is_hi else _flash_io.QOS_LOW,
+            "flags": flags,
+            "file_offset_u64": int(entry.get("payload_offset_u64", 0)),
+            "payload_bytes_u32": int(entry.get("payload_bytes_u32", 0)),
+            "expected_crc64": int(entry.get("payload_crc64", 0)) & _FNV64_MASK,
+        })
+    return _flash_io.execute_batched_reads(
+        state_dir / "ssd_blocks.dat",
+        requests,
+        crc_fn=compute_payload_crc64,
+        decode_json=True,
+        operation=operation,
+        read_policy=read_policy,
+    )
+
+
+def verify_ssd_store(state_dir: Path) -> dict[str, Any]:
+    """Audit .state/ssd_blocks.idx + .dat via Flash-IO batched waves with per-block fault isolation."""
+    entries, gen = load_ssd_index(state_dir)
+    if not entries:
+        return {
+            "ok": True,
+            "block_count": 0,
+            "sync_generation": gen,
+            "blocks_corrupt": 0,
+            "corrupt_block_ids": [],
+            "flash_io": _flash_io.flash_io_status_snapshot(),
+        }
+    _, statuses, report = read_blocks_batch(state_dir, entries, operation=_flash_io.OP_VERIFY)
+    corrupt_ids = [
+        int(st["request_id"])
+        for st in statuses
+        if int(st.get("code", _flash_io.CODE_NOT_COMPLETED)) != _flash_io.CODE_SUCCESS
+    ]
+    return {
+        "ok": bool(report.get("bss_canaries_ok", True)) and len(corrupt_ids) == 0,
+        "block_count": len(entries),
+        "sync_generation": gen,
+        "blocks_corrupt": len(corrupt_ids),
+        "corrupt_block_ids": corrupt_ids[:20],
+        "flash_io": report,
+    }
 
 
 def summarize_bridge_state(state_dir: Path, entries: list[dict[str, Any]], sync_generation: int) -> dict[str, Any]:
@@ -393,6 +477,7 @@ def summarize_bridge_state(state_dir: Path, entries: list[dict[str, Any]], sync_
         "archived_count": len(archived_ids),
         "staged_ids": staged_ids,
         "archived_ids": archived_ids,
+        "flash_io": _flash_io.flash_io_status_snapshot(),
         "blocks": [
             {
                 "block_id": int(e["block_id"]),

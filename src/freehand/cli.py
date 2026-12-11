@@ -484,11 +484,15 @@ def cmd_vctx(args: argparse.Namespace) -> int:
             pass
 
     if action == "status":
+        from freehand.runtime import flash_io as _flash_io
         total_tok = sum(int(p.get("token_count", 0)) for p in pages)
         links = sum(sum(1 for t in (p.get("spider_target_id") or []) if int(t) > 0) for p in pages)
+        fio = _flash_io.flash_io_status_snapshot()
         payload = {
             "session": target_dir.name,
             "engine": engine,
+            "abi_version": fio.get("abi_version", 0),
+            "flash_io": fio,
             "page_count": len(pages),
             "virtual_tokens": total_tok,
             "spider_links": links,
@@ -498,9 +502,25 @@ def cmd_vctx(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             print(json.dumps(payload, indent=2))
         else:
-            print(f"VCTX [{engine}] session={target_dir.name} pages={len(pages)} "
+            print(f"VCTX [{engine} ABI v{fio.get('abi_version', 0)} · {fio.get('hardware_mode', 'hardware-agnostic-l3')}] "
+                  f"session={target_dir.name} pages={len(pages)} "
                   f"virtual_tokens={total_tok:,} spider_links={links} epoch={sync_epoch}")
         return 0
+
+    if action == "verify":
+        rep = vctx_spider.verify_virtual_store(target_dir)
+        if getattr(args, "json", False):
+            print(json.dumps(rep, indent=2))
+        else:
+            fio = rep.get("flash_io") or {}
+            status_lbl = "OK" if rep.get("ok") else "FAULT"
+            print(f"VCTX Verify [{status_lbl} · {fio.get('engine', engine)} ABI v{fio.get('abi_version', 0)}] "
+                  f"pages={rep.get('pages_checked', 0)} corrupt={rep.get('pages_corrupt', 0)} "
+                  f"waves={fio.get('wave_count', 0)} extents={fio.get('extent_count', 0)} "
+                  f"coalesced={fio.get('coalesced_requests', 0)} "
+                  f"wrr_hi={fio.get('high_priority_count', 0)} wrr_lo={fio.get('low_priority_count', 0)} "
+                  f"canaries={'OK' if (rep.get('health') or {}).get('bss_canaries_ok', True) else 'FAULT'}")
+        return 0 if rep.get("ok") else 1
 
     if action in ("search", "spider"):
         query = " ".join(getattr(args, "query", []) or []).strip()
@@ -1436,6 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="emit structured JSON output")
     vsub = p.add_subparsers(dest="vctx_action")
     vsub.add_parser("status", help="show L1/L2/L3 virtual page count, tokens, and Spider links")
+    vsub.add_parser("verify", help="wave-batched Flash-IO CRC64 integrity & C99 BSS canary verification")
     vs = vsub.add_parser("search", help="score virtual pages by Symbol & Keyword Bloom + Spider reliability")
     vs.add_argument("query", nargs="*", help="keywords, file paths, or code symbols to search")
     vs.add_argument("--preset", choices=["auto", "strict", "balanced", "deep"], default="auto")

@@ -586,7 +586,8 @@ uint32_t freehand_abi_vctx_health_status(
     *bss_canaries_ok_out = (freehand_vctx_path_scratchpad_healthy()
         && freehand_stream_guard_canaries_healthy()
         && freehand_resource_guard_canaries_healthy()
-        && freehand_token_estimator_canaries_healthy()) ? 1u : 0u;
+        && freehand_token_estimator_canaries_healthy()
+        && freehand_flash_io_canaries_healthy()) ? 1u : 0u;
     *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
     return (uint32_t)FREEHAND_VCTX_OK;
 }
@@ -653,4 +654,65 @@ uint32_t freehand_abi_estimate_tokens(
         return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
     }
     return (uint32_t)freehand_estimate_tokens(utf8_bytes, byte_length, stats_out);
+}
+
+uint32_t freehand_abi_flash_validate_range(
+    uint64_t file_offset_u64,
+    uint32_t payload_bytes_u32,
+    uint64_t file_size_u64
+)
+{
+    return freehand_flash_extent_validate_range(file_offset_u64, payload_bytes_u32, file_size_u64)
+        ? 1u : 0u;
+}
+
+uint32_t freehand_abi_flash_plan_waves(
+    const freehand_flash_io_request_t *requests,
+    uint32_t request_count,
+    size_t request_struct_size,
+    uint64_t file_size_u64,
+    const freehand_flash_io_config_t *config,
+    size_t config_struct_size,
+    uint32_t *order_out,
+    uint32_t order_capacity,
+    freehand_flash_io_extent_t *extents_out,
+    uint32_t extents_capacity,
+    size_t extent_struct_size,
+    freehand_flash_io_status_t *statuses_out,
+    uint32_t statuses_capacity,
+    size_t status_struct_size,
+    freehand_flash_io_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    if ((request_struct_size != sizeof(freehand_flash_io_request_t))
+            || (config_struct_size != sizeof(freehand_flash_io_config_t))
+            || (extent_struct_size != sizeof(freehand_flash_io_extent_t))
+            || (status_struct_size != sizeof(freehand_flash_io_status_t))
+            || (report_struct_size != sizeof(freehand_flash_io_report_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_flash_plan_waves(
+        requests, request_count, file_size_u64, config,
+        order_out, order_capacity, extents_out, extents_capacity,
+        statuses_out, statuses_capacity, report_out
+    );
+}
+
+uint32_t freehand_abi_flash_health_status(
+    uint32_t *max_requests_out,
+    uint32_t *default_wave_depth_out,
+    uint32_t *page_bytes_out,
+    uint32_t *bss_canaries_ok_out
+)
+{
+    if ((max_requests_out == NULL) || (default_wave_depth_out == NULL)
+            || (page_bytes_out == NULL) || (bss_canaries_ok_out == NULL)) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    *max_requests_out = (uint32_t)FREEHAND_FLASH_MAX_REQUESTS;
+    *default_wave_depth_out = (uint32_t)FREEHAND_FLASH_DEFAULT_WAVE_DEPTH;
+    *page_bytes_out = (uint32_t)FREEHAND_FLASH_PAGE_BYTES;
+    *bss_canaries_ok_out = freehand_flash_io_canaries_healthy() ? 1u : 0u;
+    return (uint32_t)FREEHAND_STATUS_OK;
 }

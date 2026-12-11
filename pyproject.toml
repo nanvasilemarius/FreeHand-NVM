@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # all called freehand.
 name = "freehand-ai"
 dynamic = ["version"]
-description = "An agent harness that leaves the decisions to the model — with a compiled ISO C99 native core, Windows WebView2 desktop shell, offline SSD flat-stack KV cache, and 16-locale UI (v0.1.6 modified edition by Nan Vasile-Marius)."
+description = "An agent harness that leaves the decisions to the model — with a compiled MISRA ISO C99 native core (ABI v7), 3-Layer Virtual Context MMU + Q15 Spider Bridge, hardware-agnostic Flash-IO L3 wave engine, desktop shell, and 16-locale UI (v0.1.6 modified edition by Nan Vasile-Marius)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

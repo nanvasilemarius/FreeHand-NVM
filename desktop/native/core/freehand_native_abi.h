@@ -26,6 +26,7 @@
 #include "freehand_cache_stack.h"
 #include "freehand_checked_math.h"
 #include "freehand_context_budget.h"
+#include "freehand_flash_io.h"
 #include "freehand_log_sanitizer.h"
 #include "freehand_memory_guard.h"
 #include "freehand_offline_stack.h"
@@ -56,7 +57,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 6u
+    FREEHAND_NATIVE_ABI_VERSION = 7u
 };
 
 typedef struct freehand_abi_context_input {
@@ -382,6 +383,38 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_estimate_tokens(
     size_t byte_length,
     freehand_token_stats_t *stats_out,
     size_t stats_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_flash_validate_range(
+    uint64_t file_offset_u64,
+    uint32_t payload_bytes_u32,
+    uint64_t file_size_u64
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_flash_plan_waves(
+    const freehand_flash_io_request_t *requests,
+    uint32_t request_count,
+    size_t request_struct_size,
+    uint64_t file_size_u64,
+    const freehand_flash_io_config_t *config,
+    size_t config_struct_size,
+    uint32_t *order_out,
+    uint32_t order_capacity,
+    freehand_flash_io_extent_t *extents_out,
+    uint32_t extents_capacity,
+    size_t extent_struct_size,
+    freehand_flash_io_status_t *statuses_out,
+    uint32_t statuses_capacity,
+    size_t status_struct_size,
+    freehand_flash_io_report_t *report_out,
+    size_t report_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_flash_health_status(
+    uint32_t *max_requests_out,
+    uint32_t *default_wave_depth_out,
+    uint32_t *page_bytes_out,
+    uint32_t *bss_canaries_ok_out
 );
 
 #endif /* FREEHAND_NATIVE_ABI_H */

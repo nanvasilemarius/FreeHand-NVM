@@ -31,7 +31,7 @@ def test_c99_abi_v3_and_bloom_parity():
         "plain natural language sentence without code symbols",
         "",
     ]
-    assert native_core.native_abi_version() in (0, 3, 4, 5, 6)
+    assert native_core.native_abi_version() in (0, 3, 4, 5, 6, 7)
     for text in samples:
         py_sym = vctx_spider.compute_symbol_bloom_py(text)
         c_sym = native_core.compute_symbol_bloom_native(text)

@@ -52,6 +52,7 @@ EXPECTED_ABI_V3_VERSION = 3
 EXPECTED_ABI_V4_VERSION = 4
 EXPECTED_ABI_V5_VERSION = 5
 EXPECTED_ABI_V6_VERSION = 6
+EXPECTED_ABI_V7_VERSION = 7
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
@@ -293,6 +294,74 @@ class _AbiTokenStats(ctypes.Structure):
         ("code_symbol_tokens", ctypes.c_uint64),
         ("cjk_multibyte_tokens", ctypes.c_uint64),
         ("base64_skipped_bytes", ctypes.c_uint64),
+    ]
+
+
+class _AbiFlashIoRequest(ctypes.Structure):
+    _fields_ = [
+        ("request_id", ctypes.c_uint32),
+        ("priority_class", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+        ("file_offset_u64", ctypes.c_uint64),
+        ("payload_bytes_u32", ctypes.c_uint32),
+        ("wave_hint_u32", ctypes.c_uint32),
+        ("expected_crc64", ctypes.c_uint64),
+    ]
+
+
+class _AbiFlashIoConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("operation", ctypes.c_uint32),
+        ("read_policy", ctypes.c_uint32),
+        ("wave_depth", ctypes.c_uint32),
+        ("wrr_enabled", ctypes.c_uint32),
+        ("wrr_high_credits", ctypes.c_uint32),
+        ("wrr_low_credits", ctypes.c_uint32),
+        ("coalesce_gap_bytes", ctypes.c_uint32),
+        ("max_extent_bytes", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiFlashIoExtent(ctypes.Structure):
+    _fields_ = [
+        ("wave_index", ctypes.c_uint32),
+        ("first_order_pos", ctypes.c_uint32),
+        ("request_count", ctypes.c_uint32),
+        ("priority_class", ctypes.c_uint32),
+        ("file_offset_u64", ctypes.c_uint64),
+        ("read_bytes_u32", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiFlashIoStatus(ctypes.Structure):
+    _fields_ = [
+        ("request_id", ctypes.c_uint32),
+        ("code", ctypes.c_uint32),
+        ("wave_index", ctypes.c_uint32),
+        ("extent_index", ctypes.c_uint32),
+    ]
+
+
+class _AbiFlashIoReport(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("total_requests", ctypes.c_uint32),
+        ("valid_requests", ctypes.c_uint32),
+        ("rejected_requests", ctypes.c_uint32),
+        ("wave_count", ctypes.c_uint32),
+        ("extent_count", ctypes.c_uint32),
+        ("high_priority_count", ctypes.c_uint32),
+        ("low_priority_count", ctypes.c_uint32),
+        ("coalesced_requests", ctypes.c_uint32),
+        ("bss_canaries_ok", ctypes.c_uint32),
+        ("total_payload_bytes", ctypes.c_uint64),
+        ("total_extent_bytes", ctypes.c_uint64),
+        ("qos_feature_word", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
     ]
 
 
@@ -568,9 +637,47 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_estimate_tokens.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_flash_validate_range"):
+        library.freehand_abi_flash_validate_range.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+        ]
+        library.freehand_abi_flash_validate_range.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_flash_plan_waves"):
+        library.freehand_abi_flash_plan_waves.argtypes = [
+            ctypes.POINTER(_AbiFlashIoRequest),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.c_uint64,
+            ctypes.POINTER(_AbiFlashIoConfig),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_uint32,
+            ctypes.POINTER(_AbiFlashIoExtent),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiFlashIoStatus),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiFlashIoReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_flash_plan_waves.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_flash_health_status"):
+        library.freehand_abi_flash_health_status.argtypes = [
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.freehand_abi_flash_health_status.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1..v6 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v7 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -578,7 +685,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V6_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V7_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -1587,3 +1694,182 @@ def estimate_tokens(text: str) -> int:
     if res is not None:
         return int(res["estimated_tokens"])
     return int(estimate_tokens_py(text)["estimated_tokens"])
+
+
+def flash_validate_range_native(
+    file_offset_u64: int,
+    payload_bytes_u32: int,
+    file_size_u64: int,
+) -> bool | None:
+    """Invoke C99 ABI v7 overflow-checked L3 extent bounds validation."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 7:
+        return None
+    if file_offset_u64 < 0 or payload_bytes_u32 < 0 or file_size_u64 < 0:
+        return False
+    if file_offset_u64 > 0xFFFFFFFFFFFFFFFF or payload_bytes_u32 > 0xFFFFFFFF or file_size_u64 > 0xFFFFFFFFFFFFFFFF:
+        return False
+    res = int(_NATIVE_LIBRARY.freehand_abi_flash_validate_range(
+        int(file_offset_u64), int(payload_bytes_u32), int(file_size_u64)
+    ))
+    return res == 1
+
+
+def flash_plan_waves_native(
+    requests: list[dict[str, Any]],
+    *,
+    file_size_u64: int,
+    operation: int = 0,
+    read_policy: int = 0,
+    wave_depth: int = 64,
+    wrr_enabled: bool = True,
+    wrr_high_credits: int = 16,
+    wrr_low_credits: int = 4,
+    coalesce_gap_bytes: int = 4096,
+    max_extent_bytes: int = 1048576,
+) -> tuple[list[int], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None:
+    """Invoke C99 ABI v7 WRR QoS + 4 KiB extent coalescing wave planner."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 7:
+        return None
+    count = len(requests)
+    if count > MAXIMUM_VCTX_PAGES:
+        return None
+    cfg = _AbiFlashIoConfig(
+        struct_size=ctypes.sizeof(_AbiFlashIoConfig),
+        operation=max(0, int(operation)),
+        read_policy=max(0, int(read_policy)),
+        wave_depth=max(1, int(wave_depth)),
+        wrr_enabled=1 if wrr_enabled else 0,
+        wrr_high_credits=max(1, int(wrr_high_credits)),
+        wrr_low_credits=max(1, int(wrr_low_credits)),
+        coalesce_gap_bytes=max(0, int(coalesce_gap_bytes)),
+        max_extent_bytes=max(1, int(max_extent_bytes)),
+        reserved_pad=0,
+    )
+    rep = _AbiFlashIoReport(struct_size=ctypes.sizeof(_AbiFlashIoReport))
+    if count == 0:
+        status = _NATIVE_LIBRARY.freehand_abi_flash_plan_waves(
+            None, 0, ctypes.sizeof(_AbiFlashIoRequest), max(0, int(file_size_u64)),
+            ctypes.byref(cfg), ctypes.sizeof(cfg),
+            None, 0, None, 0, ctypes.sizeof(_AbiFlashIoExtent),
+            None, 0, ctypes.sizeof(_AbiFlashIoStatus),
+            ctypes.byref(rep), ctypes.sizeof(rep),
+        )
+        if status != 0:
+            return None
+        return [], [], [], {
+            "total_requests": 0, "valid_requests": 0, "rejected_requests": 0,
+            "wave_count": 0, "extent_count": 0, "high_priority_count": 0,
+            "low_priority_count": 0, "coalesced_requests": 0,
+            "bss_canaries_ok": bool(rep.bss_canaries_ok),
+            "total_payload_bytes": 0, "total_extent_bytes": 0,
+            "qos_feature_word": int(rep.qos_feature_word),
+            "engine": "c99-native", "abi_version": _NATIVE_ABI_VERSION,
+        }
+
+    req_arr = (_AbiFlashIoRequest * count)()
+    for idx, item in enumerate(requests):
+        off = int(item.get("file_offset_u64", 0))
+        plen = int(item.get("payload_bytes_u32", 0))
+        req_arr[idx].request_id = int(item.get("request_id", idx + 1)) & 0xFFFFFFFF
+        req_arr[idx].priority_class = int(item.get("priority_class", 3)) & 0xFFFFFFFF
+        req_arr[idx].flags = int(item.get("flags", 0)) & 0xFFFFFFFF
+        req_arr[idx].reserved_pad = 0
+        # Preserve negative inputs as UINT64_MAX / 0 so C99 range validator cleanly rejects them.
+        req_arr[idx].file_offset_u64 = 0xFFFFFFFFFFFFFFFF if off < 0 else (off & 0xFFFFFFFFFFFFFFFF)
+        req_arr[idx].payload_bytes_u32 = 0 if plen <= 0 else (plen & 0xFFFFFFFF)
+        req_arr[idx].wave_hint_u32 = int(item.get("wave_hint_u32", 0)) & 0xFFFFFFFF
+        req_arr[idx].expected_crc64 = int(item.get("expected_crc64", 0)) & 0xFFFFFFFFFFFFFFFF
+
+    ord_arr = (ctypes.c_uint32 * count)()
+    ext_arr = (_AbiFlashIoExtent * count)()
+    st_arr = (_AbiFlashIoStatus * count)()
+    status = _NATIVE_LIBRARY.freehand_abi_flash_plan_waves(
+        req_arr, count, ctypes.sizeof(_AbiFlashIoRequest), max(0, int(file_size_u64)),
+        ctypes.byref(cfg), ctypes.sizeof(cfg),
+        ord_arr, count, ext_arr, count, ctypes.sizeof(_AbiFlashIoExtent),
+        st_arr, count, ctypes.sizeof(_AbiFlashIoStatus),
+        ctypes.byref(rep), ctypes.sizeof(rep),
+    )
+    if status != 0:
+        return None
+    valid_n = int(rep.valid_requests)
+    ext_n = int(rep.extent_count)
+    order_list = [int(ord_arr[i]) for i in range(valid_n)]
+    extents_list = [
+        {
+            "wave_index": int(ext_arr[i].wave_index),
+            "first_order_pos": int(ext_arr[i].first_order_pos),
+            "request_count": int(ext_arr[i].request_count),
+            "priority_class": int(ext_arr[i].priority_class),
+            "file_offset_u64": int(ext_arr[i].file_offset_u64),
+            "read_bytes_u32": int(ext_arr[i].read_bytes_u32),
+        }
+        for i in range(ext_n)
+    ]
+    statuses_list = [
+        {
+            "request_id": int(st_arr[i].request_id),
+            "code": int(st_arr[i].code),
+            "wave_index": int(st_arr[i].wave_index),
+            "extent_index": int(st_arr[i].extent_index),
+        }
+        for i in range(count)
+    ]
+    report_dict = {
+        "total_requests": int(rep.total_requests),
+        "valid_requests": valid_n,
+        "rejected_requests": int(rep.rejected_requests),
+        "wave_count": int(rep.wave_count),
+        "extent_count": ext_n,
+        "high_priority_count": int(rep.high_priority_count),
+        "low_priority_count": int(rep.low_priority_count),
+        "coalesced_requests": int(rep.coalesced_requests),
+        "bss_canaries_ok": bool(rep.bss_canaries_ok),
+        "total_payload_bytes": int(rep.total_payload_bytes),
+        "total_extent_bytes": int(rep.total_extent_bytes),
+        "qos_feature_word": int(rep.qos_feature_word),
+        "engine": "c99-native",
+        "abi_version": _NATIVE_ABI_VERSION,
+    }
+    return order_list, extents_list, statuses_list, report_dict
+
+
+def flash_health_status_native() -> dict[str, Any]:
+    """Return C99 ABI v7 Flash-IO limits and dual-64-bit BSS canary health."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 7:
+        return {
+            "engine": "python-fallback",
+            "abi_version": _NATIVE_ABI_VERSION,
+            "max_requests": MAXIMUM_VCTX_PAGES,
+            "default_wave_depth": 64,
+            "page_bytes": 4096,
+            "bss_canaries_ok": True,
+            "hardware_mode": "hardware-agnostic-l3",
+        }
+    max_req = ctypes.c_uint32(0)
+    def_depth = ctypes.c_uint32(0)
+    page_b = ctypes.c_uint32(0)
+    canaries = ctypes.c_uint32(0)
+    status = _NATIVE_LIBRARY.freehand_abi_flash_health_status(
+        ctypes.byref(max_req), ctypes.byref(def_depth),
+        ctypes.byref(page_b), ctypes.byref(canaries),
+    )
+    if status != 0:
+        return {
+            "engine": "python-fallback",
+            "abi_version": _NATIVE_ABI_VERSION,
+            "max_requests": MAXIMUM_VCTX_PAGES,
+            "default_wave_depth": 64,
+            "page_bytes": 4096,
+            "bss_canaries_ok": False,
+            "hardware_mode": "hardware-agnostic-l3",
+        }
+    return {
+        "engine": "c99-native",
+        "abi_version": _NATIVE_ABI_VERSION,
+        "max_requests": int(max_req.value),
+        "default_wave_depth": int(def_depth.value),
+        "page_bytes": int(page_b.value),
+        "bss_canaries_ok": bool(canaries.value),
+        "hardware_mode": "hardware-agnostic-l3",
+    }

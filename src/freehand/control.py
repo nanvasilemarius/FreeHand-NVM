@@ -1214,7 +1214,7 @@ class Controller:
             except OSError:
                 ssd_entries, ssd_gen = [], 0
         ssd_summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", ssd_entries, ssd_gen)
-        from freehand.runtime import vctx_presets as _vctx_presets, vctx_spider as _vctx_spider
+        from freehand.runtime import flash_io as _flash_io, vctx_presets as _vctx_presets, vctx_spider as _vctx_spider
         spider_preset = _vctx_presets.normalize_spider_preset(self.agent.cfg.get("spider_preset"))
         vctx_preset_info = _vctx_presets.resolve_spider_preset(
             model_name,
@@ -1254,6 +1254,8 @@ class Controller:
             "l1_budget_tokens": int(vctx_preset_info["l1_budget_tokens"]),
             "min_reliability_pct": float(vctx_preset_info["min_reliability_pct"]),
             "max_hops": int(vctx_preset_info["max_hops"]),
+            "health": _native_core.vctx_health_status_native(),
+            "flash_io": _flash_io.flash_io_status_snapshot(),
         }
         breakdown = {
             "system_tokens": system_tokens,
@@ -1280,6 +1282,7 @@ class Controller:
             "prebuffer_budget_tokens": int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
             "core_engine": _native_core.engine_name(),
             "core_abi_version": _native_core.native_abi_version(),
+            "flash_io": _flash_io.flash_io_status_snapshot(),
             "offline_stack_bytes": offline_stack_bytes,
             "ssd_bridge": ssd_summary,
             "vctx": vctx_summary,
@@ -1482,6 +1485,15 @@ class Controller:
         tools_list = list(getattr(self.agent, "tools", []) or [])
         state_dir = self.dir / ".state"
         entries, _gen = _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        # Ensure full payloads exist in VCTX L3 before any item is replaced with an SSD stub.
+        from freehand.runtime import vctx_spider as _vctx_spider
+        _vctx_spider.sync_virtual_pages(
+            self.dir,
+            [{"role": "system", "content": prompt_text}] + list(self.agent.items),
+            model_name=str(self.agent.cfg.get("model") or ""),
+            physical_window_tokens=int(self.agent.cfg.get("context_window") or 0),
+            preset_override=str(self.agent.cfg.get("spider_preset") or "auto"),
+        )
         keep_recent = max(1, min(int(keep_recent), 50))
         pinned_set = {int(b) for b in (pinned_blocks or []) if isinstance(b, int) or str(b).isdigit()}
         window = int(self.agent.cfg.get("context_window") or 0)
@@ -1548,6 +1560,15 @@ class Controller:
         if archived_items:
             self.agent.save_transcript()
         _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        # Keep VCTX L3 page table synchronized with archived SSD blocks (stub-preserving).
+        from freehand.runtime import vctx_spider as _vctx_spider
+        _vctx_spider.sync_virtual_pages(
+            self.dir,
+            [{"role": "system", "content": prompt_text}] + list(self.agent.items),
+            model_name=str(self.agent.cfg.get("model") or ""),
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=str(self.agent.cfg.get("spider_preset") or "auto"),
+        )
         return {
             "archived_items": archived_items,
             "saved_chars": saved_chars,
@@ -1576,6 +1597,15 @@ class Controller:
         prompt_text = str(getattr(self.agent, "prompt", "") or "")
         tools_list = list(getattr(self.agent, "tools", []) or [])
         _ssd_bridge.sync_session_blocks(state_dir, prompt_text, tools_list, self.agent.items)
+        from freehand.runtime import vctx_spider as _vctx_spider
+        window = session.resolve_context_window(self.agent.cfg)
+        _vctx_spider.sync_virtual_pages(
+            self.dir,
+            [{"role": "system", "content": prompt_text}] + list(self.agent.items),
+            model_name=str(self.agent.cfg.get("model") or ""),
+            physical_window_tokens=int(window) if window else 0,
+            preset_override=str(self.agent.cfg.get("spider_preset") or "auto"),
+        )
         return {"restored_block_id": target_id, "bridge": self.ssd_bridge_overview(), "context": self.context()}
 
     def vctx_spider_overview(
@@ -1657,6 +1687,11 @@ class Controller:
             physical_window_tokens=int(window) if window else 0,
             preset_override=preset,
             user_pinned_pages=pinned_set,
+        )
+        # Ensure full payloads exist in ssd_blocks L3 before any item is replaced with a VCTX stub.
+        from freehand.runtime import ssd_bridge as _ssd_bridge
+        _ssd_bridge.sync_session_blocks(
+            self.dir / ".state", prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
         )
         effective_budget = int(budget_tokens) if int(budget_tokens) > 0 else int(
             self.agent.cfg.get("prebuffer_budget_tokens") or 0

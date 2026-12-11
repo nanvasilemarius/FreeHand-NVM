@@ -2346,6 +2346,27 @@
   for (const [lc, entries] of Object.entries(VCTX_AUTO_I18N)) {
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
+  const FLASH_IO_I18N = {
+    zh: { "Flash-IO L3 Engine": "Flash-IO L3 引擎" },
+    de: { "Flash-IO L3 Engine": "Flash-IO L3-Engine" },
+    fr: { "Flash-IO L3 Engine": "Moteur Flash-IO L3" },
+    es: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
+    it: { "Flash-IO L3 Engine": "Motore Flash-IO L3" },
+    pt: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
+    nl: { "Flash-IO L3 Engine": "Flash-IO L3-engine" },
+    pl: { "Flash-IO L3 Engine": "Silnik Flash-IO L3" },
+    ro: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
+    el: { "Flash-IO L3 Engine": "Μηχανή Flash-IO L3" },
+    sv: { "Flash-IO L3 Engine": "Flash-IO L3-motor" },
+    ja: { "Flash-IO L3 Engine": "Flash-IO L3 エンジン" },
+    id: { "Flash-IO L3 Engine": "Mesin Flash-IO L3" },
+    hi: { "Flash-IO L3 Engine": "Flash-IO L3 इंजन" },
+    ar: { "Flash-IO L3 Engine": "محرك Flash-IO L3" },
+  };
+  Object.assign(zh, FLASH_IO_I18N.zh);
+  for (const [lc, entries] of Object.entries(FLASH_IO_I18N)) {
+    if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
+  }
   const RESOURCE_GUARD_I18N = {
     zh: {
       "Resource guard warning": "系统资源警戒警告", "CRITICAL resource force stop": "严重资源超限强制停止",

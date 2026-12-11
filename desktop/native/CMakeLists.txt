@@ -32,6 +32,7 @@ set(FREEHAND_CORE_SOURCES
     core/freehand_log_sanitizer.c
     core/freehand_resource_guard.c
     core/freehand_token_estimator.c
+    core/freehand_flash_io.c
     core/freehand_native_abi.c
 )
 

@@ -428,7 +428,12 @@ class Workbench:
             c, _ = self.context(data)
             return c.context()
         if action == "context-preview":
-            from freehand.runtime import agent as _agent_mod, native_core as _native_core, vctx_presets as _vctx_presets
+            from freehand.runtime import (
+                agent as _agent_mod,
+                flash_io as _flash_io,
+                native_core as _native_core,
+                vctx_presets as _vctx_presets,
+            )
             settings = session.read_settings()
             cfg = {**_agent_mod.DEFAULT_CONFIG, **settings}
             if isinstance(data.get("model"), str) and data["model"].strip():
@@ -511,6 +516,7 @@ class Workbench:
                     "prebuffer_budget_tokens": int(cfg.get("prebuffer_budget_tokens") or 0),
                     "core_engine": _native_core.engine_name(),
                     "core_abi_version": _native_core.native_abi_version(),
+                    "flash_io": _flash_io.flash_io_status_snapshot(),
                     "offline_stack_bytes": 0,
                     "ssd_bridge": {"block_count": 0, "index_bytes": 0, "data_bytes": 0,
                                    "staged_count": 0, "archived_count": 0, "blocks": []},
@@ -534,6 +540,7 @@ class Workbench:
                         },
                         "spider_preset": _vctx_presets.normalize_spider_preset(cfg.get("spider_preset")),
                         "health": _native_core.vctx_health_status_native(),
+                        "flash_io": _flash_io.flash_io_status_snapshot(),
                     },
                     "item_count": 0,
                     "stack_depth": 1,

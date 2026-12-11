@@ -1413,6 +1413,8 @@
             const bd = pre.breakdown || {};
             const vc = bd.vctx || {};
             const hlth = vc.health || {};
+            const fio = bd.flash_io || vc.flash_io || {};
+            const fioLast = fio.last_batch || {};
             const win = Number(bd.window_tokens) || 0;
             const used = Number(bd.used_tokens) || 0;
             const pct = Number(bd.used_percent) || 0;
@@ -1422,9 +1424,13 @@
               box.append(el("span", "", lbl), el("b", "", val));
               return box;
             };
+            const fioDetail = fioLast.total_requests
+              ? `${fioLast.wave_count || 0}w / ${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioLast.fault_count || 0} faults`
+              : `4 KiB waves (depth ${fio.default_wave_depth || 64}) · WRR QoS · Hardware-Agnostic L3`;
             summary.append(
               stat(tr("Used / Window", "已用 / 窗口"), win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`),
-              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 3} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`),
+              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 7} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`),
+              stat(tr("Flash-IO L3 Engine", "Flash-IO L3 引擎"), `${fio.engine || bd.core_engine || "python"} · ${fioDetail}`),
               stat("Virtual Context (3-Layer)", `${vc.hardware_tier || "adaptive"} · ${hlth.max_pages || 4096}p (${hlth.record_bytes || 104}B) · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`),
               stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`),
               stat(tr("Tools", "工具"), `${(bd.tool_calls_tokens || 0).toLocaleString()}`),
@@ -1667,23 +1673,30 @@
               const rep = plan.report || {};
               const pr = plan.preset || {};
               const hlth = plan.health || {};
+              const fio = plan.flash_io || {};
+              const fioLast = fio.last_batch || {};
               const flow = el("div", "ssd-bridge-flow");
               const l3Node = el("span", "ssd-flow-node",
                 `L3 SSD: ${rep.total_pages || 0}/${hlth.max_pages || 4096}p (${shortTok(rep.virtual_total_tokens || 0)} virtual)`);
               l3Node.title = `L3 NVMe/SSD Virtual Context Store (FHVC v1 dual-CRC64, ${hlth.record_bytes || 104}B/page, epoch #${plan.sync_epoch || 0}). Holds up to ${hlth.max_pages || 4096} virtual pages (~2M-4M tokens).`;
+              const fioNode = el("span", "ssd-flow-node",
+                fioLast.total_requests
+                  ? `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 7}): ${fioLast.wave_count || 0}w · ${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioLast.fault_count || 0} faults`
+                  : `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 7}): 4 KiB WRR · Hardware-Agnostic L3`);
+              fioNode.title = `Hardware-agnostic Flash-IO Engine (${fio.engine || plan.engine}, zero CUDA lock-in — works on CPU/Intel/AMD/ARM/NVIDIA). Wave depth ${fio.default_wave_depth || 64}, 4 KiB extent coalescing, WRR High/Low QoS, per-request IoStatus fault isolation, BSS Canaries: ${fio.bss_canaries_ok !== false ? "OK" : "FAULT"}.`;
               const l2Node = el("span", "ssd-flow-node bridge",
                 `L2 Spider (${pr.effective_preset || "balanced"} · >=${pr.min_reliability_pct ?? 30}% · ${rep.spider_hops_executed ?? 0}/${pr.max_hops ?? 3}h): ${rep.pruned_weak_edges || 0} weak pruned`);
-              l2Node.title = `C99 ABI v${plan.abi_version || 3} (${plan.engine}) · BSS Canaries: ${hlth.bss_canaries_ok !== false ? "OK" : "FAULT"} · Symbol weight ${pr.symbol_weight_pct ?? 65}% · Hard hallucination cutoff.`;
+              l2Node.title = `C99 ABI v${plan.abi_version || 7} (${plan.engine}) · BSS Canaries: ${hlth.bss_canaries_ok !== false ? "OK" : "FAULT"} · Symbol weight ${pr.symbol_weight_pct ?? 65}% · Hard hallucination cutoff.`;
               const l1Node = el("span", "ssd-flow-node gpu",
                 `L1 GPU (${pr.hardware_tier || "adaptive"}): ${rep.staged_pages || 0}p · ${shortTok(rep.staged_tokens || 0)} / ${shortTok(pr.l1_budget_tokens || 0)}`);
               l1Node.title = `Hardware-adaptive L1 physical working window (${rep.saved_percent ?? 0}% saved vs full virtual pool).`;
-              flow.append(l3Node, el("span", "", "→"), l2Node, el("span", "", "→"), l1Node);
+              flow.append(l3Node, el("span", "", "→"), fioNode, el("span", "", "→"), l2Node, el("span", "", "→"), l1Node);
 
               const gridBox = el("div", "ssd-block-grid");
               for (const pg of (plan.pages || []).slice(0, 128)) {
                 const isBase = pg.page_id === 1;
                 const isPinned = isBase || vctxPinned.has(pg.page_id);
-                const isPagedOut = pg.layer === "L3_SSD";
+                const isPagedOut = pg.is_paged_out !== undefined ? Boolean(pg.is_paged_out) : pg.layer === "L3_SSD";
                 const linksTxt = (pg.links || []).map((l) => `#${l.target_id}(${l.weight_pct}%)`).join(" ");
                 const tile = el("button", "ssd-tile"
                   + (isBase ? " is-base" : "")
@@ -1786,9 +1799,11 @@
               capSel.addEventListener("change", () => { vctxBudget = Number(capSel.value); renderVctxSpider(); });
               const verifyBtn = button("Verify L3 CRC64 & Canaries", async () => {
                 const res = await request("vctx-verify", { session: sid });
+                const vf = res.flash_io || {};
                 toast(res.ok
-                  ? `Verified ${res.pages_checked} L3 pages (dual-CRC64 OK) · C99 ABI v${res.health?.abi_version || 3} BSS Canaries OK.`
-                  : `Integrity fault detected: index_crc=${res.index_crc_ok}, corrupt_pages=${res.pages_corrupt}, canaries=${res.health?.bss_canaries_ok}.`);
+                  ? `Verified ${res.pages_checked} L3 pages (${vf.wave_count || 0}w/${vf.extent_count || 0}ext, ${vf.coalesced_requests || 0} merged, WRR ${vf.high_priority_count || 0}H/${vf.low_priority_count || 0}L) · C99 ABI v${vf.abi_version || res.health?.abi_version || 7} Canaries OK.`
+                  : `Integrity fault detected: index_crc=${res.index_crc_ok}, corrupt_pages=${res.pages_corrupt}, faults=${vf.fault_count || 0}, canaries=${res.health?.bss_canaries_ok}.`);
+                renderVctxSpider();
               }, "quiet-btn");
               verifyBtn.title = "Re-read FHVC v1 dual-CRC64 index, verify every L3 page payload FNV-64a checksum on disk, and check C99 static BSS canary fences.";
               const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", async () => {

@@ -20,7 +20,7 @@ GIB = 1024 * 1024 * 1024
 
 
 def test_c99_abi_v6_hardware_adaptive_auto_calibration_across_all_tiers():
-    assert native_core.native_abi_version() in (0, 6)
+    assert native_core.native_abi_version() in (0, 6, 7)
 
     # (ram_gb, vram_gb, exp_ram_w, exp_ram_c, exp_vram_w, exp_vram_c, exp_deb)
     tier_matrix = [

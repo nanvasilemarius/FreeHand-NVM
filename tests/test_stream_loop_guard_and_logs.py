@@ -21,7 +21,7 @@ from freehand.runtime import event_log, native_core, providers, shellenv
 
 
 def test_c99_abi_v4_loop_guard_parity_and_false_positive_immunity():
-    assert native_core.native_abi_version() in (0, 4, 5, 6)
+    assert native_core.native_abi_version() in (0, 4, 5, 6, 7)
     # 1) Clean normal code (12 KB of varied Python lines) -> OK
     code_lines = [
         f"def compute_matrix_row_{i}(vals): return sum(x * {i + 1} for x in vals) / max(1, len(vals))\n"

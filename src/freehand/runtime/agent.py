@@ -1338,6 +1338,8 @@ class Agent:
                 )
                 if off.get("triggered"):
                     self.save_transcript()
+                    # Keep ssd_blocks.idx aligned with VCTX auto-offload stubs without losing full payloads.
+                    _ssd_bridge.sync_session_blocks(self.state_dir, self.prompt, self.tools, self.items)
                     stack = _cache_stack.FlatCacheStack.build(self.prompt, self.tools, self.items)
                     matched_frames, _ = stack.longest_prefix_match(prev_hashes)
                     self.log_event(
@@ -1416,10 +1418,16 @@ class Agent:
                 physical_window_tokens=int(self.cfg.get("context_window") or 0),
                 preset_override=str(self.cfg.get("spider_preset") or "auto"),
             )
+            fio = v_sync.get("flash_io") or {}
+            fio_last = fio.get("last_batch") or {}
             self.log_event(
                 "DEBUG", "vctx", "Synced 3-layer virtual context",
                 pages=v_sync.get("page_count"), l1_pages=v_sync.get("l1_gpu_pages"),
                 l3_pages=v_sync.get("l3_ssd_pages"), engine=_native_core.engine_name(),
+                abi_v=_native_core.native_abi_version(),
+                flash_waves=fio_last.get("wave_count", 0),
+                flash_extents=fio_last.get("extent_count", 0),
+                flash_coalesced=fio_last.get("coalesced_requests", 0),
             )
             health = _native_core.vctx_health_status_native()
             if health and not health.get("bss_canaries_ok", True):
