@@ -796,3 +796,29 @@ void freehand_abi_trace_reset(void)
 {
     freehand_c99_trace_reset();
 }
+
+uint32_t freehand_abi_calibrate_auto_profile(
+    const freehand_auto_calib_input_t *input,
+    size_t input_struct_size,
+    freehand_auto_calib_report_t *report_out,
+    size_t report_struct_size
+)
+{
+    uint32_t rc = 0u;
+
+    if ((input == NULL) || (report_out == NULL)
+            || (input_struct_size != sizeof(freehand_auto_calib_input_t))
+            || (report_struct_size != sizeof(freehand_auto_calib_report_t))) {
+        freehand_c99_trace_record(
+            (uint32_t)FREEHAND_SUBSYS_CONTEXT_BUDGET, 2u,
+            (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT, 0u, 0u, 0u
+        );
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    rc = (uint32_t)freehand_calibrate_auto_profile(input, report_out);
+    freehand_c99_trace_record(
+        (uint32_t)FREEHAND_SUBSYS_CONTEXT_BUDGET, 2u, rc, 1u,
+        report_out->safeguard_flags, report_out->synced_l1_budget_tokens
+    );
+    return rc;
+}

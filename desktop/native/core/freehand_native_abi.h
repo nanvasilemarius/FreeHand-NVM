@@ -58,7 +58,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 8u
+    FREEHAND_NATIVE_ABI_VERSION = 9u
 };
 
 typedef struct freehand_abi_context_input {
@@ -438,5 +438,12 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_trace_snapshot_profiles(
 );
 
 FREEHAND_ABI_EXPORT void freehand_abi_trace_reset(void);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_calibrate_auto_profile(
+    const freehand_auto_calib_input_t *input,
+    size_t input_struct_size,
+    freehand_auto_calib_report_t *report_out,
+    size_t report_struct_size
+);
 
 #endif /* FREEHAND_NATIVE_ABI_H */

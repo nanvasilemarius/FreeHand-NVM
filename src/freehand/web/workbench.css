@@ -561,3 +561,20 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .raw-tokens-head { padding: 5px 10px; font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); }
 .raw-tokens-body { margin: 0; padding: 10px 12px; max-height: 520px; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.48; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
 .ctx-guard-warn { margin: 6px 0 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, #f59e0b 55%, var(--line)); background: color-mix(in srgb, #f59e0b 12%, var(--surface)); color: var(--ink); font-size: 12.5px; line-height: 1.45; }
+
+/* Non-clipping structured setting guide (How / Range / Influences / What to expect) */
+.setting-info-details { margin: 6px 0 10px; border: 1px solid var(--line); border-radius: 9px; background: color-mix(in srgb, var(--surface) 80%, var(--bg)); overflow: hidden; }
+.setting-info-details > summary { cursor: pointer; user-select: none; padding: 6px 10px; font-size: 11.5px; font-weight: 600; color: var(--muted); list-style: none; display: flex; align-items: center; gap: 6px; }
+.setting-info-details > summary::-webkit-details-marker { display: none; }
+.setting-info-details > summary::before { content: "?"; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 99px; border: 1px solid var(--line); font-family: var(--mono); font-size: 10px; color: var(--ink); flex-shrink: 0; }
+.setting-info-details[open] > summary { border-bottom: 1px solid var(--line); color: var(--ink); }
+.setting-info-grid { display: grid; grid-template-columns: minmax(110px, 145px) 1fr; gap: 6px 10px; padding: 8px 10px; font-size: 11.5px; line-height: 1.42; }
+.setting-info-k { font-weight: 600; color: var(--muted); }
+.setting-info-v { color: var(--ink); word-break: break-word; }
+
+/* C99 ABI v9 Auto-Calibration & Safeguards bar */
+.calib-banner { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); display: flex; flex-direction: column; gap: 8px; }
+.calib-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.calib-title { font-size: 12.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.calib-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.calib-warn { font-size: 12px; line-height: 1.4; color: #f59e0b; }

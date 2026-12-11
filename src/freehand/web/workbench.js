@@ -1261,6 +1261,34 @@
       const sid = view.session;
       let defaults = data.values.compaction || {};
       let scope = sid ? "current" : "defaults";
+      let liveWindowTokens = Number(view.state?.context_window || data.values?.context_window || 32768) || 32768;
+      let liveEffectiveCapPct = Number(data.values?.effective_context_pct || 100) || 100;
+      let syncedBudget = Number(data.values?.prebuffer_budget_tokens || 0) || 0;
+      let latestCalibration = null;
+      const budgetSelectRefs = new Set();
+      const persistBudget = async (val) => {
+        const clean = Math.max(0, Math.min(2000000, Math.round(Number(val) || 0)));
+        syncedBudget = clean;
+        for (const sel of budgetSelectRefs) {
+          if (sel?.isConnected) sel.value = String(clean);
+        }
+        await post("context-defaults", {
+          key: "prebuffer_budget_tokens", value: clean, session: sid || undefined,
+        });
+        window.freehandContextPopover?.refresh(true);
+      };
+      const settingGuide = (title, how, range, influences, expect) => {
+        const det = el("details", "setting-info-details");
+        det.append(el("summary", "", title));
+        const g = el("div", "setting-info-grid");
+        const add = (k, v) => { g.append(el("span", "setting-info-k", k), el("span", "setting-info-v", v)); };
+        add(tr("How it works", "工作原理"), how);
+        add(tr("Range & Recommended", "范围与建议"), range);
+        add(tr("Influences", "影响范围"), influences);
+        add(tr("What to expect", "预期效果"), expect);
+        det.append(g);
+        return det;
+      };
       const breakdownSlot = el("div", "context-breakdown-slot");
       const resourceSlot = el("div", "rg-slot");
       const renderResourceCard = async () => {
@@ -1339,12 +1367,24 @@
 
           const saveRg = button(tr("Save", "保存"), async () => {
             const toastMaxVal = Math.max(1, Math.min(100, Math.round(Number(fToastMax.input.value) || 1)));
+            let ramW = fRamW.input.value.trim() ? Number(fRamW.input.value) : 0;
+            let ramC = fRamC.input.value.trim() ? Number(fRamC.input.value) : 0;
+            let vramW = fVramW.input.value.trim() ? Number(fVramW.input.value) : 0;
+            let vramC = fVramC.input.value.trim() ? Number(fVramC.input.value) : 0;
+            if (ramW > 0 && ramC > 0 && ramW >= ramC) {
+              ramC = Math.min(99.5, Math.round((ramW + 1) * 10) / 10);
+              toast(tr("Safeguard: RAM Stop % raised above RAM Warn %.", "安全保护：已将 RAM 停止 % 调高至高于警告 %。"));
+            }
+            if (vramW > 0 && vramC > 0 && vramW >= vramC) {
+              vramC = Math.min(99.5, Math.round((vramW + 1) * 10) / 10);
+              toast(tr("Safeguard: VRAM Stop % raised above VRAM Warn %.", "安全保护：已将 VRAM 停止 % 调高至高于警告 %。"));
+            }
             await post("resource-config", {
               resource_guard: enabledRg,
-              resource_warn_pct: fRamW.input.value.trim() ? Number(fRamW.input.value) : 0,
-              resource_critical_pct: fRamC.input.value.trim() ? Number(fRamC.input.value) : 0,
-              resource_vram_warn_pct: fVramW.input.value.trim() ? Number(fVramW.input.value) : 0,
-              resource_vram_critical_pct: fVramC.input.value.trim() ? Number(fVramC.input.value) : 0,
+              resource_warn_pct: ramW,
+              resource_critical_pct: ramC,
+              resource_vram_warn_pct: vramW,
+              resource_vram_critical_pct: vramC,
               resource_debounce_ticks: fDeb.input.value.trim() ? Number(fDeb.input.value) : 0,
               resource_toast_enabled: toastEnabledRg,
               resource_toast_max_count: toastMaxVal,
@@ -1387,10 +1427,22 @@
             bars,
             card(
               tr("Enable Resource Guard", "启用资源保护"),
-              "C99 ABI v6 hardware-adaptive RAM/VRAM/Commit protection with sustained debounce and Windows Job limits (leave blank for Auto).",
+              tr("C99 hardware-adaptive RAM/VRAM/Commit protection with sustained debounce and Windows Job limits (leave blank for Auto).",
+                "C99 硬件自适应 RAM/VRAM/提交内存保护，带持续防抖与 Windows 作业限制（留空即自动）。"),
               toggle(enabledRg, (on) => { enabledRg = on; }, tr("Enable Resource Guard", "启用资源保护")),
             ),
             grid,
+            settingGuide(
+              tr("Resource Guard guide & safeguards", "资源保护说明与安全边界"),
+              tr("Samples host RAM, GPU VRAM, and OS Commit every ~1s in C99 with dual 128-bit BSS canaries. Stops runaway turns only after sustained critical ticks.",
+                "通过 C99 每秒采样主机 RAM、GPU VRAM 与系统提交内存（含双 128 位 BSS 金丝雀），仅在连续达到危急周期后中止失控轮次。"),
+              tr("Warn: 50%–96% · Stop: 55%–99.5% (always > Warn) · Debounce: 1–15 ticks · Recommended: leave blank (Auto).",
+                "警告：50%–96% · 停止：55%–99.5%（始终大于警告）· 防抖：1–15 周期 · 推荐：留空（自动）。"),
+              tr("C99 Resource Guard watchdog, Windows Job memory ceiling, Live Logs telemetry, and floating warning popups.",
+                "C99 资源保护看门狗、Windows 作业内存上限、实时日志遥测与浮动警告弹窗。"),
+              tr("Prevents Windows/WDDM freezes and OOM crashes while allowing brief model loading spikes via debounce.",
+                "防止系统/WDDM 卡死与内存溢出崩溃，同时通过防抖容忍模型加载时的短暂峰值。"),
+            ),
             card(
               tr("Resource warning popups", "资源警告弹窗"),
               tr("Show floating warning popups when RAM/VRAM reaches warning level (Live Logs always record every sample).",
@@ -1405,12 +1457,66 @@
           if (active(body)) resourceSlot.replaceChildren(text(err?.message || "Resource guard unavailable", "wb-error"));
         }
       };
+      const buildCalibBanner = (bd) => {
+        const cal = bd?.calibration || latestCalibration;
+        if (!cal) return null;
+        latestCalibration = cal;
+        const win = Number(bd?.window_tokens || liveWindowTokens || 32768);
+        const box = el("div", "calib-banner");
+        const head = el("div", "calib-head");
+        const title = el("div", "calib-title");
+        title.append(
+          el("span", "", tr("Auto-Calibration & Safeguards", "自动校准与安全保护")),
+          el("span", "ctx-badge native", `C99 ABI v${cal.abi_version || bd?.core_abi_version || 9}`),
+        );
+        const applyAutoBtn = button(tr("Auto-Calibrate with Safeguards", "一键安全自动校准"), guard(async () => {
+          const res = await post("auto-calibrate-context", {
+            session: sid || undefined,
+            window_tokens: liveWindowTokens,
+            prebuffer_budget_tokens: syncedBudget,
+            apply: true,
+          });
+          if (res?.applied?.compaction) {
+            defaults = res.applied.compaction;
+            if (sid && view.state) view.state.compaction = res.applied.compaction;
+          }
+          latestCalibration = res?.calibration || latestCalibration;
+          window.freehandContextPopover?.refresh(true);
+          toast(tr("Applied C99 safeguarded auto-calibration across Context, Spider, Resource Guard, and Summary.",
+            "已将 C99 安全自动校准应用到上下文、蛛网、资源保护与滚动摘要。"));
+          draw();
+          renderBreakdown();
+          renderResourceCard();
+        }), "ink");
+        head.append(title, applyAutoBtn);
+        const meta = el("div", "calib-meta");
+        meta.append(
+          el("span", "", `${tr("Hardware safe window", "硬件安全窗口")}: ${shortTok(cal.hardware_safe_window_tokens || 32768)}`),
+          el("span", "", `${tr("Effective cap", "有效上限")}: ${cal.recommended_effective_cap_pct || 50}% (${shortTok(cal.effective_window_tokens || 0)})`),
+          el("span", "", `L1: ${shortTok(cal.synced_l1_budget_tokens || 0)}`),
+          el("span", "", `${tr("Headroom", "预留空间")}: ${shortTok(cal.synced_reserve_tokens || 0)}`),
+          el("span", "", `${tr("Keep recent", "保留最近")}: ${shortTok(cal.synced_keep_recent_tokens || 0)}`),
+        );
+        box.append(head, meta);
+        const sg = Array.isArray(cal.safeguards) ? cal.safeguards : [];
+        if (sg.includes("vram_window_oversized")) {
+          const wEl = el("div", "calib-warn",
+            `⚠ ${tr("Server context window exceeds your GPU/RAM safe ceiling and may trigger heavy SSD paging.", "服务端上下文窗口超出本机显存/内存安全上限，可能引发严重磁盘分页降速。")} (${shortTok(win)} > 2× ${shortTok(cal.hardware_safe_window_tokens || 32768)})`);
+          box.append(wEl);
+        }
+        return box;
+      };
       const renderBreakdown = async () => {
+        budgetSelectRefs.clear();
         if (!sid) {
           try {
             const pre = await request("context-preview", view.next?.model ? { model: view.next.model } : {});
             if (!active(body)) return;
             const bd = pre.breakdown || {};
+            if (Number(bd.window_tokens) > 0) liveWindowTokens = Number(bd.window_tokens);
+            liveEffectiveCapPct = Number(bd.effective_cap_pct || 100) || 100;
+            syncedBudget = Number(bd.prebuffer_budget_tokens || 0) || 0;
+            latestCalibration = bd.calibration || latestCalibration;
             const vc = bd.vctx || {};
             const hlth = vc.health || {};
             const fio = bd.flash_io || vc.flash_io || {};
@@ -1438,11 +1544,11 @@
               stat(
                 tr("Used / Window", "已用 / 窗口"),
                 win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`,
-                "Current physical L1 prompt tokens sent on each model request vs. the server's configured context window (e.g. Strata 8K).",
+                "Current physical L1 prompt tokens sent on each model request vs. the server's configured context window (e.g. Strata 32K).",
               ),
               stat(
                 "C99 Native Engine",
-                `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 8} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`,
+                `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 9} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`,
                 "Freestanding MISRA-C:2023 / NASA Power-of-10 ISO C99 core bound via stdlib ctypes with zero heap allocation, branchless SWAR popcount, and dual 64-bit BSS canary fences.",
               ),
               stat(
@@ -1453,7 +1559,7 @@
               stat(
                 tr("C99 Profiler & Trace", "C99 性能分析与追踪"),
                 `${prof.total_calls || 0} calls · ${prof.total_faults || 0} faults · ${prof.bss_canaries_ok !== false ? "OK" : "FAULT"}`,
-                `Zero-allocation 256-slot C99 ABI v8 ring-buffer profiler.\nTimestamped trace log: ${prof.log_path || "<session>/log/c99_trace.jsonl"}\n${profSubTip || "No active subsystem calls recorded yet."}`,
+                `Zero-allocation 256-slot C99 ABI v${bd.core_abi_version || 9} ring-buffer profiler.\nTimestamped trace log: ${prof.log_path || "<session>/log/c99_trace.jsonl"}\n${profSubTip || "No active subsystem calls recorded yet."}`,
               ),
               stat(
                 "Virtual Context (3-Layer)",
@@ -1473,14 +1579,16 @@
               String(bd.prompt_mode || "agentic_full"), (v) => guard(() => saveDefault("prompt_mode", v))());
             const spiderSel = select([["auto", "Auto (Model-aware)"], ["strict", "Strict (Small <=8B)"], ["balanced", "Balanced (Frontier)"], ["deep", "Deep (3-hop)"]],
               String(bd.spider_preset || "auto"), (v) => guard(() => saveDefault("spider_preset", v))());
-            const capSel = select([["100", "100% Full"], ["50", "50% Focused"], ["40", "40% Low-rot"], ["25", "25% Ultra-sharp"]],
+            const capSel = select([["100", "100% Full"], ["50", "50% Half"], ["40", "40% Claude-Code"], ["25", "25% Lean"]],
               String(bd.effective_cap_pct || 100), (v) => guard(() => saveDefault("effective_context_pct", Number(v)))());
             const ttlSel = select([["5m", "5 min (1.25x write)"], ["1h", "1 hour (2.0x write)"]],
               String(bd.cache_ttl || "5m"), (v) => guard(() => saveDefault("cache_ttl", v))());
+            const calibBanner = buildCalibBanner(bd);
             const panel = el("div", "ctx-panel");
             panel.append(
               heading(tr("Pre-turn baseline & 3-Layer Virtual Context defaults", "首轮基线与三层虚拟上下文默认设置"),
                 button(tr("Refresh", "刷新"), () => renderBreakdown(), "quiet-btn")),
+              ...(calibBanner ? [calibBanner] : []),
               summary,
               card("Prompt mode", "Applied to Turn 1 of every new conversation.", modeSel),
               card("Spider cutoff", "Maximum-Reliability Path cutoff for 3-Layer Virtual Context (L3 SSD → L2 C99 → L1 GPU).", spiderSel),
@@ -1488,6 +1596,17 @@
               card("Cache TTL", "Prompt prefix cache lifetime.", ttlSel),
               card("Preserve thinking in prefix", "Keep reasoning blocks in the sent prefix for KV reuse.",
                 toggle(bd.preserve_thinking !== false, (on) => guard(() => saveDefault("keep_reasoning_items", on))(), "Preserve thinking in prefix")),
+              settingGuide(
+                tr("Context defaults guide", "上下文默认设置说明"),
+                tr("Controls Turn-1 prompt size, active working-window cap, prefix cache TTL, and L2 Spider reliability filtering.",
+                  "控制首轮提示词大小、有效工作窗口上限、前缀缓存 TTL 与 L2 蛛网可靠性过滤。"),
+                tr("Effective cap: 25%–100% (Recommended: 50% Half or 40% Claude-Code) · Spider: Auto/Strict for <=8B & 8 GB VRAM · Prompt: Compact Agent for local models.",
+                  "有效上限：25%–100%（推荐：50% 或 40%）· 蛛网：小模型/8GB 显存用自动或严格 · 提示词：本地模型推荐精简代理。"),
+                tr("C99 Context Budget, Rolling Summary trigger threshold, L1 Spider budget, and provider KV cache reuse.",
+                  "C99 上下文预算、滚动摘要触发阈值、L1 蛛网预算与服务端 KV 缓存命中率。"),
+                tr("Lower Effective cap + Preserve thinking ON keeps KV hit rates >95% while avoiding Context Rot and VRAM paging.",
+                  "适中的有效上限配合保留思考可保持 >95% KV 命中率，同时避免上下文退化与显存分页。"),
+              ),
               text(tr("Start a conversation to inspect live virtual pages, Spider links, and 1-click L3 SSD Page-In.",
                 "开始对话后即可查看实时虚拟页、蛛网连接与一键 L3 SSD 页面加载。")),
             );
@@ -1501,6 +1620,10 @@
           const ctx = await request("context-breakdown", { session: sid });
           if (!active(body)) return;
           const bd = ctx.breakdown || {};
+          if (Number(bd.window_tokens) > 0) liveWindowTokens = Number(bd.window_tokens);
+          liveEffectiveCapPct = Number(bd.effective_cap_pct || 100) || 100;
+          syncedBudget = Number(bd.prebuffer_budget_tokens || 0) || 0;
+          latestCalibration = bd.calibration || latestCalibration;
           const win = Number(bd.window_tokens) || 0;
           const used = Number(bd.used_tokens) || 0;
           const pct = Number(bd.used_percent) || 0;
@@ -1586,7 +1709,6 @@
           const bridgeHost = el("div", "ssd-bridge-card");
           const pinnedSet = new Set([1]);
           let bridgeSearch = "";
-          let bridgeBudget = Number(bd.prebuffer_budget_tokens || 0);
           const renderBridgeGrid = async () => {
             try {
               const br = await request("ssd-bridge", { session: sid });
@@ -1606,10 +1728,12 @@
 
               const gridBox = el("div", "ssd-block-grid");
               const q = bridgeSearch.trim().toLowerCase();
+              const tileMeta = [];
               for (const blk of (br.blocks || [])) {
                 const isBase = blk.block_id === 1;
                 const isPinned = isBase || pinnedSet.has(blk.block_id);
-                const matches = Boolean(q && String(blk.preview || "").toLowerCase().includes(q));
+                const previewLower = String(blk.preview || "").toLowerCase();
+                const matches = Boolean(q && previewLower.includes(q));
                 const tile = el("button", "ssd-tile"
                   + (isBase ? " is-base" : "")
                   + (isPinned ? " is-pinned" : "")
@@ -1635,28 +1759,44 @@
                   else pinnedSet.add(blk.block_id);
                   renderBridgeGrid();
                 }));
+                tileMeta.push([tile, previewLower]);
                 gridBox.append(tile);
               }
               const ctrlRow = el("div", "ssd-bridge-controls");
               const searchBox = el("input");
               searchBox.type = "search";
-              searchBox.placeholder = "Filter SSD blocks / Bridge keywords…";
+              searchBox.placeholder = tr("Filter SSD blocks / Bridge keywords…", "筛选 SSD 块或桥接关键词…");
               searchBox.value = bridgeSearch;
-              searchBox.addEventListener("input", () => { bridgeSearch = searchBox.value; renderBridgeGrid(); });
+              // Filter matches in-place without rebuilding DOM (prevents input focus loss & flicker).
+              searchBox.addEventListener("input", () => {
+                bridgeSearch = searchBox.value;
+                const needle = bridgeSearch.trim().toLowerCase();
+                for (const [tileEl, previewLower] of tileMeta) {
+                  tileEl.classList.toggle("is-match", Boolean(needle && previewLower.includes(needle)));
+                }
+              });
               const budgetSel = el("select");
-              budgetSel.title = "Maximum token budget for the SSD-to-GPU Pre-Buffer Bridge.";
-              for (const [bVal, bTxt] of [[0, "Auto budget"], [2048, "2k tokens"], [4096, "4k tokens"],
-                [8192, "8k tokens"], [16384, "16k tokens"], [32768, "32k tokens"]]) {
+              budgetSel.title = "Persisted L1 / Pre-Buffer Bridge token budget (synced with Spider Bridge).";
+              for (const [bVal, bTxt] of [
+                [0, tr("Auto budget", "自动预算")], [2048, "2k tokens"], [4096, "4k tokens"],
+                [8192, "8k tokens"], [16384, "16k tokens"], [32768, "32k tokens"],
+                [65536, "64k tokens"], [131072, "128k tokens"], [262144, "256k tokens"],
+                [524288, "512k tokens"], [1048576, "1M tokens"],
+              ]) {
                 const o = el("option", "", bTxt);
                 o.value = String(bVal);
-                o.selected = bridgeBudget === bVal;
+                o.selected = syncedBudget === bVal;
                 budgetSel.append(o);
               }
-              budgetSel.addEventListener("change", () => { bridgeBudget = Number(budgetSel.value); });
-              const stageBtn = button("Stage Selected → GPU Pre-Buffer", guard(async () => {
+              budgetSelectRefs.add(budgetSel);
+              budgetSel.addEventListener("change", guard(async () => {
+                await persistBudget(Number(budgetSel.value));
+                renderVctxSpider();
+              }));
+              const stageBtn = button(tr("Stage Selected → GPU Pre-Buffer", "将所选块桥接至 GPU"), guard(async () => {
                 const res = await post("ssd-bridge-stage", {
                   session: sid, confirm: true, focus: bridgeSearch,
-                  pinned_blocks: [...pinnedSet], budget_tokens: bridgeBudget, keep_recent: 4,
+                  pinned_blocks: [...pinnedSet], budget_tokens: syncedBudget, keep_recent: 4,
                 });
                 const savedPct = res.plan_report?.saved_percent ?? 0;
                 toast(res.archived_items
@@ -1671,18 +1811,28 @@
                 flow,
                 gridBox,
                 ctrlRow,
+                settingGuide(
+                  tr("SSD Pre-Buffer Bridge guide", "SSD 预缓存桥接说明"),
+                  tr("Stages Block #1, pinned tiles, keyword matches, and recent blocks into GPU L1 while archiving unselected blocks verbatim on SSD (FHBI v1 + CRC64).",
+                    "将 #1 基础块、已固定块、关键词匹配块与最近块暂存至 GPU L1，其余块原样归档到 SSD（FHBI v1 + CRC64）。"),
+                  tr("Budget: Auto or 2K–1M tokens (synced with Spider L1 budget) · Recommended: Auto or 32K on 8 GB VRAM / 16 GB RAM.",
+                    "预算：自动或 2K–1M tokens（与蛛网 L1 预算同步）· 推荐：自动，8GB 显存/16GB 内存推荐 32K。"),
+                  tr("Persisted prebuffer_budget_tokens, C99 SSD Bridge planner, and VCTX L3 backing store.",
+                    "持久化 prebuffer_budget_tokens、C99 SSD 桥接规划器与 VCTX L3 后端存储。"),
+                  tr("Budget selection stays saved across refreshes and staging clicks. Clicking any SSD tile restores it verbatim in O(1).",
+                    "所选预算在刷新与桥接后保持不变，不会跳回自动。点击任意 SSD 块可 O(1) 原样恢复。"),
+                ),
               );
             } catch (err) {
               if (active(body)) bridgeHost.replaceChildren(text(err?.message || "SSD Bridge unavailable", "wb-error"));
             }
           };
 
-          // 3-Layer Virtual Context & Maximum-Reliability Spider Chain Bridge card (C99 ABI v3).
+          // 3-Layer Virtual Context & Maximum-Reliability Spider Chain Bridge card (C99 ABI v9).
           const vctxHost = el("div", "ssd-bridge-card vctx-spider-card");
           const vctxPinned = new Set([1]);
           let vctxQuery = "";
           let vctxPreset = String(bd.spider_preset || "auto");
-          let vctxBudget = Number(bd.prebuffer_budget_tokens || 0);
           let vctxCutoffPct = 0;
           let vctxMaxHops = -1;
           let vctxSymWeightPct = -1;
@@ -1692,7 +1842,7 @@
                 session: sid,
                 query: vctxQuery,
                 preset: vctxPreset,
-                budget_tokens: String(vctxBudget || 0),
+                budget_tokens: String(syncedBudget || 0),
                 min_reliability_pct: String(vctxCutoffPct || 0),
                 max_hops: String(vctxMaxHops),
                 symbol_weight_pct: String(vctxSymWeightPct),
@@ -1820,30 +1970,35 @@
               }
               symSel.addEventListener("change", () => { vctxSymWeightPct = Number(symSel.value); renderVctxSpider(); });
               const capSel = el("select");
-              capSel.title = "L1 physical GPU/Cloud token budget for Spider Bridge staging (scales from 8K VRAM up to 1M Spark/Cloud).";
+              capSel.title = "Persisted L1 physical GPU/Cloud token budget (synced with SSD Pre-Buffer Bridge).";
               for (const [bVal, bTxt] of [
-                [0, "Auto L1 (Hardware)"], [8192, "8k L1"], [16384, "16k L1"], [32768, "32k L1"],
+                [0, tr("Auto L1 (Hardware)", "自动 L1（硬件自适应）")], [2048, "2k L1"], [4096, "4k L1"],
+                [8192, "8k L1"], [16384, "16k L1"], [32768, "32k L1"],
                 [65536, "64k L1"], [131072, "128k L1"], [262144, "256k L1"], [524288, "512k L1"], [1048576, "1M L1"],
               ]) {
                 const o = el("option", "", bTxt);
                 o.value = String(bVal);
-                o.selected = vctxBudget === bVal;
+                o.selected = syncedBudget === bVal;
                 capSel.append(o);
               }
-              capSel.addEventListener("change", () => { vctxBudget = Number(capSel.value); renderVctxSpider(); });
-              const verifyBtn = button("Verify L3 CRC64 & Canaries", guard(async () => {
+              budgetSelectRefs.add(capSel);
+              capSel.addEventListener("change", guard(async () => {
+                await persistBudget(Number(capSel.value));
+                renderVctxSpider();
+              }));
+              const verifyBtn = button(tr("Verify L3 CRC64 & Canaries", "校验 L3 CRC64 与金丝雀"), guard(async () => {
                 const res = await request("vctx-verify", { session: sid });
                 const vf = res.flash_io || {};
                 toast(res.ok
-                  ? `Verified ${res.pages_checked} L3 pages (${vf.wave_count || 0}w/${vf.extent_count || 0}ext, ${vf.coalesced_requests || 0} merged, WRR ${vf.high_priority_count || 0}H/${vf.low_priority_count || 0}L) · C99 ABI v${vf.abi_version || res.health?.abi_version || 8} Canaries OK.`
+                  ? `Verified ${res.pages_checked} L3 pages (${vf.wave_count || 0}w/${vf.extent_count || 0}ext, ${vf.coalesced_requests || 0} merged, WRR ${vf.high_priority_count || 0}H/${vf.low_priority_count || 0}L) · C99 ABI v${vf.abi_version || res.health?.abi_version || 9} Canaries OK.`
                   : `Integrity fault detected: index_crc=${res.index_crc_ok}, corrupt_pages=${res.pages_corrupt}, faults=${vf.fault_count || 0}, canaries=${res.health?.bss_canaries_ok}.`);
                 renderVctxSpider();
               }), "quiet-btn");
               verifyBtn.title = "Re-read FHVC v1 dual-CRC64 index, verify every L3 page payload FNV-64a checksum on disk, and check C99 static BSS canary fences.";
-              const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", guard(async () => {
+              const stageSpiderBtn = button(tr("Stage Reliable Spider Path → L1 GPU", "桥接高可靠蛛网路径 → L1 GPU"), guard(async () => {
                 const res = await post("vctx-spider-stage", {
                   session: sid, confirm: true, focus: qBox.value,
-                  pinned_pages: [...vctxPinned], budget_tokens: vctxBudget, preset: vctxPreset,
+                  pinned_pages: [...vctxPinned], budget_tokens: syncedBudget, preset: vctxPreset,
                   min_reliability_pct: vctxCutoffPct, max_hops: vctxMaxHops, symbol_weight_pct: vctxSymWeightPct,
                 });
                 const saved = res.report?.saved_percent ?? 0;
@@ -1863,15 +2018,28 @@
                   "在 L1 预算低于 75% 时页面保留在 L1 GPU 以维持 HOT KV 缓存。点击卡片可固定或从 L3 恢复；点击 Stage 可将未选中的大块页面卸载到 L3 SSD。"), "lede"),
                 gridBox,
                 ctrlRow,
+                settingGuide(
+                  tr("Spider Chain Bridge guide", "蛛网链路桥接说明"),
+                  tr("Computes Q15 fixed-point Dual-Bloom causal reliability paths in C99, pruning weak hallucination edges below cutoff before staging top branches into L1.",
+                    "在 C99 中计算 Q15 定点双布隆因果可靠路径，在暂存高可靠分支到 L1 前剪除低于阈值的弱连接。"),
+                  tr("Cutoff: 20%–75% (Rec: >=45% Strict / >=30% Balanced) · Hops: 1–3 (Rec: 2) · Symbol weight: 50%–100% (Rec: 65%–70%) · L1 Budget: Auto or 2K–1M.",
+                    "阈值：20%–75%（推荐：严格 >=45% / 均衡 >=30%）· 跳数：1–3（推荐 2）· 符号权重：50%–100%（推荐 65%–70%）· L1 预算：自动或 2K–1M。"),
+                  tr("C99 VCTX Pager, Spider Graph solver, Flash-IO WRR High/Low priority queues, and L1/L3 residency.",
+                    "C99 VCTX 分页器、蛛网图求解器、Flash-IO WRR 高/低优先级队列与 L1/L3 驻留状态。"),
+                  tr("Higher cutoff/strict preset keeps small/compact models focused and fast; deeper hops recall older cross-file links at higher token cost.",
+                    "更高阈值/严格模式让小模型更专注更快；更多跳数可召回更早的跨文件关联但消耗更多 tokens。"),
+                ),
               );
             } catch (err) {
               if (active(body)) vctxHost.replaceChildren(text(err?.message || "3-Layer Virtual Context unavailable", "wb-error"));
             }
           };
 
+          const calibBanner = buildCalibBanner(bd);
           const panel = el("div", "ctx-panel");
           panel.append(
             heading(tr("Context window breakdown", "上下文窗口明细"), refreshBtn),
+            ...(calibBanner ? [calibBanner] : []),
             bar, summary,
             vctxHost,
             bridgeHost,
@@ -1941,14 +2109,18 @@
           overrides.input.value = JSON.stringify(obj, null, 2);
           toast(`Inserted ${picked.label} template for ${key}. Click Save to apply.`);
         }, "quiet-btn");
-        const applyFormBtn = button(tr("Apply to budgets", "应用到预算"), () => {
+        const applyFormBtn = button(tr("Apply to budgets", "应用到预算"), guard(async () => {
           const picked = modelTemplates.find((t) => t.id === tplSelect.value);
           if (!picked) return;
           threshold.value = String(picked.override.threshold_tokens ?? "");
           reserve.value = String(picked.override.reserve_tokens ?? 16384);
           recent.value = String(picked.override.keep_recent_tokens ?? 20000);
+          if (Number(picked.override.l1_budget_tokens) > 0) {
+            await persistBudget(Number(picked.override.l1_budget_tokens));
+          }
+          updateCompactionWarnings();
           toast(`Loaded ${picked.label} token budgets into the form. Click Save to apply.`);
-        }, "quiet-btn");
+        }), "quiet-btn");
         tplRow.append(tplSelect, tplKeyInput, applyTplBtn, applyFormBtn);
         const overrideBox = disclosure(tr("Per-model overrides", "按模型覆盖"),
           ...(modelTemplates.length ? [card(tr("Model-size template", "模型规模模板"),
@@ -1956,24 +2128,38 @@
               "从 0.5B–1B 超小模型到多卡 Spark 与 1M–2M 前沿大模型选择校准模板。"), tplRow)] : []),
           overrides.wrap);
         const tuning = el("div", "settings-block");
-        const activeWindow = Number(view.state?.context_window || data.values?.context_window || 32768) || 32768;
+        const getActiveWindow = () => Number(liveWindowTokens || view.state?.context_window || data.values?.context_window || 32768) || 32768;
+        const getEffWindow = () => {
+          const w = getActiveWindow();
+          return liveEffectiveCapPct >= 25 && liveEffectiveCapPct < 100
+            ? Math.max(Math.min(w, 2048), Math.floor((w * liveEffectiveCapPct) / 100))
+            : w;
+        };
         const warnBanner = el("div", "ctx-guard-warn");
         warnBanner.hidden = true;
         const updateCompactionWarnings = () => {
           const msgs = [];
+          const effWin = getEffWindow();
           const thrRaw = threshold.value.trim();
           const thr = thrRaw ? Number(thrRaw) : 0;
           const resv = Number(reserve.value || 0);
           const rec = Number(recent.value || 0);
-          const effStart = thr > 0 ? thr : Math.max(1, activeWindow - resv);
-          if (enabled && thr > 0 && thr < Math.min(4096, Math.round(activeWindow * 0.25))) {
-            msgs.push(`Start at (${thr.toLocaleString()} tok) is very low for a ${activeWindow.toLocaleString()}-token window — compaction will fire almost every turn and slow down responses. Leave empty (Auto) or set >= ${Math.round(activeWindow * 0.7).toLocaleString()}.`);
+          const recHeadroom = Math.max(1024, Math.min(16384, Math.round(effWin * 0.2)));
+          const effStart = thr > 0 ? Math.min(thr, Math.max(1, effWin - resv)) : Math.max(1, effWin - resv);
+          if (enabled && resv === 0) {
+            msgs.push(`Headroom is 0 tokens — replies can hit Max tokens before compaction fires. Set Headroom >= 1,024 (recommended: ${recHeadroom.toLocaleString()} tok).`);
+          }
+          if (enabled && rec === 0) {
+            msgs.push(`Keep recent is 0 tokens — compaction will summarize away even the latest messages. Set Keep recent >= 1,024 (recommended: ${Math.max(1024, Math.min(20000, Math.round(effStart * 0.3))).toLocaleString()} tok).`);
+          }
+          if (enabled && thr > 0 && thr < Math.min(4096, Math.round(effWin * 0.25))) {
+            msgs.push(`Start at (${thr.toLocaleString()} tok) is very low for an effective ${effWin.toLocaleString()}-token window — compaction will fire almost every turn and slow down responses. Leave empty (Auto) or set >= ${Math.round(effWin * 0.7).toLocaleString()}.`);
           }
           if (enabled && rec > 0 && rec >= effStart) {
             msgs.push(`Keep recent (${rec.toLocaleString()} tok) is >= Start at (${effStart.toLocaleString()} tok), which causes repeated compaction loops. Set Keep recent <= ${Math.round(effStart * 0.4).toLocaleString()} tokens.`);
           }
-          if (enabled && resv > 0 && (resv < 1024 || resv >= Math.round(activeWindow * 0.5))) {
-            msgs.push(`Headroom (${resv.toLocaleString()} tok) is unusual for a ${activeWindow.toLocaleString()}-token window (recommended: ${Math.max(2048, Math.min(16384, Math.round(activeWindow * 0.2))).toLocaleString()} tok).`);
+          if (enabled && resv > 0 && (resv < 1024 || resv >= Math.round(effWin * 0.5))) {
+            msgs.push(`Headroom (${resv.toLocaleString()} tok) is unusual for an effective ${effWin.toLocaleString()}-token window (recommended: ${recHeadroom.toLocaleString()} tok).`);
           }
           if (msgs.length) {
             warnBanner.textContent = "⚠ " + msgs.join(" ");
@@ -1984,15 +2170,30 @@
           }
         };
         for (const inp of [threshold, reserve, recent]) inp.addEventListener("input", updateCompactionWarnings);
-        const autoFitBtn = button(tr("Auto-fit to window", "按窗口自动校准"), () => {
-          const recReserve = Math.max(2048, Math.min(16384, Math.round(activeWindow * 0.2)));
-          const recRecent = Math.max(2048, Math.min(20000, Math.round(activeWindow * 0.25)));
+        const autoFitBtn = button(tr("Auto-fit to window", "按窗口自动校准"), guard(async () => {
+          const activeWindow = getActiveWindow();
+          let cal = null;
+          try {
+            const res = await post("auto-calibrate-context", {
+              session: sid || undefined,
+              window_tokens: activeWindow,
+              effective_context_pct: liveEffectiveCapPct,
+              prebuffer_budget_tokens: syncedBudget,
+              apply: false,
+            });
+            cal = res?.calibration || null;
+          } catch {
+            cal = null;
+          }
+          const effWin = Number(cal?.effective_window_tokens || getEffWindow());
+          const recReserve = Number(cal?.synced_reserve_tokens || Math.max(2048, Math.min(16384, Math.round(effWin * 0.2))));
+          const recRecent = Number(cal?.synced_keep_recent_tokens || Math.max(1024, Math.min(20000, Math.round((effWin - recReserve) * 0.3))));
           threshold.value = "";
           reserve.value = String(recReserve);
           recent.value = String(recRecent);
           updateCompactionWarnings();
-          toast(`Calibrated for ${activeWindow.toLocaleString()}-token window (Start: Auto, Headroom: ${recReserve.toLocaleString()}, Keep recent: ${recRecent.toLocaleString()}). Click Save to apply.`);
-        }, "quiet-btn");
+          toast(`C99 calibrated for ${effWin.toLocaleString()}-token effective window (Start: Auto, Headroom: ${recReserve.toLocaleString()}, Keep recent: ${recRecent.toLocaleString()}). Click Save to apply.`);
+        }), "quiet-btn");
         tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
           warnBanner,
           card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
@@ -2000,19 +2201,32 @@
           card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
             unit(reserve, "tokens")),
           card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
-            unit(recent, "tokens")));
+            unit(recent, "tokens")),
+          settingGuide(
+            tr("Rolling summary guide & safeguards", "滚动摘要说明与安全边界"),
+            tr("Summarizes older turns when active tokens reach Start at (respecting Effective cap), archiving the full original transcript untouched.",
+              "当有效上下文达到触发阈值（遵循有效上限）时总结较早对话，并完整归档原始记录。"),
+            tr("Start at: Auto (recommended) or >=25% of effective window · Headroom: 1,024–16,384 (Rec: ~20%, never 0) · Keep recent: 1,024–40% of Start at (Rec: ~30%, never 0).",
+              "触发阈值：自动（推荐）或 >=有效窗口的 25% · 预留空间：1,024–16,384（推荐约 20%，勿为 0）· 保留最近：1,024 至触发阈值的 40%（推荐约 30%，勿为 0）。"),
+            tr("C99 ABI v9 calibration, compaction.threshold() trigger, output reply room, and prefix cache reset frequency.",
+              "C99 ABI v9 校准、compaction.threshold() 触发器、回复输出余量与前缀缓存重置频率。"),
+            tr("Headroom=0 risks Max tokens cutoffs; Keep recent>=Start at causes compaction loops. Click Auto-fit to window for C99-verified budgets.",
+              "预留为 0 易触发 Max tokens 截断；保留最近>=触发阈值会导致循环压缩。点击“按窗口自动校准”可获得 C99 校验预算。"),
+          ));
         tuning.hidden = !enabled;
         updateCompactionWarnings();
         const target = select([["defaults", tr("New conversations", "新会话")],
           ...(sid ? [["current", tr("This conversation and new ones", "当前会话及新会话")]] : [])], scope,
         (v) => { scope = v; draw(); });
         target.setAttribute("aria-label", tr("Apply to", "应用于"));
-        const save = button(tr("Save", "保存"), async () => {
+        const save = button(tr("Save", "保存"), guard(async () => {
           const next = { enabled, threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
             reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value) };
           if (overrides.input.value.trim()) next.model_overrides = JSON.parse(overrides.input.value);
           if (current) {
             const result = await api(`/api/sessions/${sid}/config`, { key: "compaction", value: next });
+            await post("advanced", { values: { compaction: next } });
+            defaults = next;
             if (view.session === sid) setState(result.state);
             window.freehandContextPopover?.refresh(true);
             toast(result.state.busy ? tr("Applies after the current turn", "将在当前轮次结束后生效")
@@ -2023,7 +2237,7 @@
             window.freehandContextPopover?.refresh(true);
             toast(tr("Defaults saved for new conversations", "已保存新会话默认值"));
           }
-        }, "ink");
+        }), "ink");
         body.replaceChildren(
           breakdownSlot,
           resourceSlot,

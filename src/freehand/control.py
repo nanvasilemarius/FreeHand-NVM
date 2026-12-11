@@ -1216,7 +1216,9 @@ class Controller:
         ssd_summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", ssd_entries, ssd_gen)
         from freehand.runtime import (
             c99_profiler as _c99_profiler,
+            compaction as _compaction_mod,
             flash_io as _flash_io,
+            resource_guard as _resource_guard,
             vctx_presets as _vctx_presets,
             vctx_spider as _vctx_spider,
         )
@@ -1226,6 +1228,21 @@ class Controller:
             preset_override=spider_preset,
             physical_window_tokens=int(window) if window else 0,
             explicit_l1_budget=int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
+            effective_context_pct=effective_cap_pct,
+        )
+        comp_cfg = _compaction_mod.settings(self.agent.cfg)
+        _, ram_total_b = _resource_guard.probe_system_memory()
+        _, vram_total_b = _resource_guard.probe_gpu_vram()
+        calibration = _native_core.calibrate_auto_profile_native(
+            window_tokens=int(window) if window else 0,
+            effective_cap_percent=effective_cap_pct,
+            explicit_l1_budget=int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
+            requested_threshold=int(comp_cfg.get("threshold_tokens") or 0),
+            requested_reserve=int(comp_cfg.get("reserve_tokens") or 0),
+            requested_keep_recent=int(comp_cfg.get("keep_recent_tokens") or 0),
+            ram_total_bytes=int(ram_total_b or 0),
+            vram_total_bytes=int(vram_total_b or 0),
+            is_compact_model=_vctx_presets.is_compact_model_name(model_name, int(window) if window else 0),
         )
         vctx_pages, vctx_epoch, _vctx_eng = _vctx_spider.load_virtual_pages(self.dir)
         if not vctx_pages and self.agent.items:
@@ -1287,6 +1304,7 @@ class Controller:
             "prebuffer_budget_tokens": int(self.agent.cfg.get("prebuffer_budget_tokens") or 0),
             "core_engine": _native_core.engine_name(),
             "core_abi_version": _native_core.native_abi_version(),
+            "calibration": calibration,
             "flash_io": _flash_io.flash_io_status_snapshot(),
             "c99_profiler": _c99_profiler.profiler_snapshot(self.dir),
             "offline_stack_bytes": offline_stack_bytes,
@@ -1505,7 +1523,9 @@ class Controller:
         window = int(self.agent.cfg.get("context_window") or 0)
         cap_pct = int(self.agent.cfg.get("effective_context_pct") or 100)
         if budget_tokens > 0:
-            target_budget = max(512, min(int(budget_tokens), 200_000))
+            target_budget = max(512, min(int(budget_tokens), 2_000_000))
+            self.agent.cfg["prebuffer_budget_tokens"] = target_budget
+            session.save_setting("prebuffer_budget_tokens", target_budget)
         elif int(self.agent.cfg.get("prebuffer_budget_tokens") or 0) > 0:
             target_budget = int(self.agent.cfg["prebuffer_budget_tokens"])
         elif window > 0:
@@ -1651,6 +1671,7 @@ class Controller:
             physical_window_tokens=int(window) if window else 0,
             preset_override=preset,
             l1_budget_tokens=effective_budget,
+            effective_context_pct=int(self.agent.cfg.get("effective_context_pct") or 100),
             min_reliability_pct_override=eff_min_rel,
             max_hops_override=eff_hops,
             symbol_weight_pct_override=eff_sym_w,
@@ -1701,9 +1722,12 @@ class Controller:
         _ssd_bridge.sync_session_blocks(
             self.dir / ".state", prompt_text, list(getattr(self.agent, "tools", []) or []), self.agent.items
         )
-        effective_budget = int(budget_tokens) if int(budget_tokens) > 0 else int(
-            self.agent.cfg.get("prebuffer_budget_tokens") or 0
-        )
+        if int(budget_tokens) > 0:
+            effective_budget = max(512, min(int(budget_tokens), 2_000_000))
+            self.agent.cfg["prebuffer_budget_tokens"] = effective_budget
+            session.save_setting("prebuffer_budget_tokens", effective_budget)
+        else:
+            effective_budget = int(self.agent.cfg.get("prebuffer_budget_tokens") or 0)
         plan = _vctx_spider.select_spider_bridge(
             self.dir,
             query_text=str(focus_query or ""),
@@ -1711,6 +1735,7 @@ class Controller:
             physical_window_tokens=int(window) if window else 0,
             preset_override=preset,
             l1_budget_tokens=effective_budget,
+            effective_context_pct=int(self.agent.cfg.get("effective_context_pct") or 100),
             pinned_page_ids=pinned_set,
             min_reliability_pct_override=min_reliability_pct,
             max_hops_override=max_hops,

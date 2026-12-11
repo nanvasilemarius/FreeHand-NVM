@@ -114,6 +114,7 @@ def resolve_spider_preset(
     preset_override: str | None = "auto",
     physical_window_tokens: int = 0,
     explicit_l1_budget: int = 0,
+    effective_context_pct: int = 100,
 ) -> dict[str, Any]:
     """Resolve model- and hardware-adaptive Spider Bridge settings for ANY GPU or Cloud tier."""
     requested = normalize_spider_preset(preset_override)
@@ -124,11 +125,13 @@ def resolve_spider_preset(
 
     profile = dict(SPIDER_PRESET_PROFILES[effective_name])
     window = max(4096, int(physical_window_tokens)) if int(physical_window_tokens) > 0 else 128000
+    cap_pct = int(effective_context_pct) if 25 <= int(effective_context_pct) <= 100 else 100
+    eff_window = max(min(window, 2048), (window * cap_pct) // 100) if cap_pct < 100 else window
     ratio = float(profile["l1_utilization_ratio"])
     # Dynamically scale L1 budget to whatever physical GPU / multi-GPU / Spark / Cloud window is active.
-    adaptive_budget = int(window * ratio)
+    adaptive_budget = int(eff_window * ratio)
     if int(explicit_l1_budget) > 0:
-        l1_budget_tokens = max(2048, min(int(explicit_l1_budget), window))
+        l1_budget_tokens = max(512, min(int(explicit_l1_budget), window))
     else:
         l1_budget_tokens = max(2048, adaptive_budget)
 
@@ -184,6 +187,24 @@ MODEL_SIZE_TEMPLATES: list[dict[str, Any]] = [
             "reserve_tokens": 4096,
             "keep_recent_tokens": 8000,
             "l1_budget_tokens": 24000,
+            "spider_preset": "strict",
+            "min_reliability_pct": 45,
+            "max_hops": 2,
+            "symbol_weight_pct": 70,
+            "micro_offload_tokens": 1800,
+            "prompt_mode": "compact_agent",
+            "effective_context_pct": 50,
+        },
+    },
+    {
+        "id": "moe_8gb_32k",
+        "label": "Local MoE 30B–35B Compact (8 GB VRAM / 16 GB RAM · 32K Sweet Spot)",
+        "example_key": "openai-chat/qwen4-35b-a3b-compact",
+        "override": {
+            "threshold_tokens": 26000,
+            "reserve_tokens": 4096,
+            "keep_recent_tokens": 8192,
+            "l1_budget_tokens": 32768,
             "spider_preset": "strict",
             "min_reliability_pct": 45,
             "max_hops": 2,

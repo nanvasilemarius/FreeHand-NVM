@@ -1016,6 +1016,70 @@ static bool freehand_test_c99_trace_profiler_and_fault_capture(void)
     return freehand_c99_trace_canaries_healthy();
 }
 
+static bool freehand_test_auto_calibration_and_resource_safeguards(void)
+{
+    freehand_auto_calib_input_t in_cfg;
+    freehand_auto_calib_report_t rep;
+    freehand_resource_sample_t rs;
+    freehand_resource_report_t rrep;
+
+    if (freehand_abi_version() < 9u) {
+        return false;
+    }
+    (void)freehand_zero_memory(&in_cfg, sizeof(in_cfg), sizeof(in_cfg));
+    (void)freehand_zero_memory(&rep, sizeof(rep), sizeof(rep));
+    in_cfg.struct_size = (uint32_t)sizeof(in_cfg);
+    in_cfg.window_tokens = 1048576ULL;
+    in_cfg.effective_cap_percent = 50u;
+    in_cfg.ram_total_bytes = 16ULL * 1073741824ULL;
+    in_cfg.vram_total_bytes = 8ULL * 1073741824ULL;
+    rep.struct_size = (uint32_t)sizeof(rep);
+    if (freehand_abi_calibrate_auto_profile(&in_cfg, sizeof(in_cfg), &rep, sizeof(rep))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((rep.effective_window_tokens != 524288ULL)
+            || (rep.hardware_safe_window_tokens != 32768ULL)
+            || ((rep.safeguard_flags & (uint32_t)FREEHAND_CALIB_FLAG_VRAM_WINDOW_OVERSIZED) == 0u)
+            || ((rep.safeguard_flags & (uint32_t)FREEHAND_CALIB_FLAG_ZERO_HEADROOM_FIXED) == 0u)
+            || ((rep.safeguard_flags & (uint32_t)FREEHAND_CALIB_FLAG_ZERO_KEEP_RECENT_FIXED) == 0u)
+            || (rep.synced_reserve_tokens == 0u)
+            || (rep.synced_keep_recent_tokens == 0u)
+            || (rep.synced_keep_recent_tokens >= rep.synced_threshold_tokens)) {
+        return false;
+    }
+    /* Explicit 32k budget on 32k window must stay 32k and never clamp back to 0. */
+    in_cfg.window_tokens = 32768ULL;
+    in_cfg.effective_cap_percent = 50u;
+    in_cfg.explicit_l1_budget = 32768ULL;
+    in_cfg.requested_reserve = 4096ULL;
+    in_cfg.requested_keep_recent = 60000ULL;
+    if (freehand_abi_calibrate_auto_profile(&in_cfg, sizeof(in_cfg), &rep, sizeof(rep))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((rep.synced_l1_budget_tokens != 32768ULL)
+            || ((rep.safeguard_flags & (uint32_t)FREEHAND_CALIB_FLAG_KEEP_RECENT_CLAMPED) == 0u)
+            || (rep.synced_keep_recent_tokens >= rep.synced_threshold_tokens)) {
+        return false;
+    }
+    /* Resource guard warn > auto-critical inversion safeguard. */
+    freehand_abi_reset_resource_guard();
+    (void)freehand_zero_memory(&rs, sizeof(rs), sizeof(rs));
+    (void)freehand_zero_memory(&rrep, sizeof(rrep), sizeof(rrep));
+    rs.struct_size = (uint32_t)sizeof(rs);
+    rrep.struct_size = (uint32_t)sizeof(rrep);
+    rs.ram_total_bytes = 16ULL * 1073741824ULL;
+    rs.ram_used_bytes = 8ULL * 1073741824ULL;
+    rs.ram_warn_tenths = 960u;
+    rs.ram_critical_tenths = 0u;
+    if (freehand_abi_evaluate_resource_guard(&rs, sizeof(rs), &rrep, sizeof(rrep))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    return (rrep.eff_ram_warn_tenths < rrep.eff_ram_crit_tenths);
+}
+
 #if defined(_WIN32)
 static bool freehand_test_windows_pal_backend(void)
 {
@@ -1171,6 +1235,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_c99_trace_profiler_and_fault_capture");
+
+    if (!freehand_test_auto_calibration_and_resource_safeguards()) {
+        freehand_write_test_line("FAIL: freehand_test_auto_calibration_and_resource_safeguards");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_auto_calibration_and_resource_safeguards");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

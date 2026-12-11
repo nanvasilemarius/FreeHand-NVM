@@ -300,7 +300,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stream_idle_timeout_ms": "milliseconds without response data before reconnecting (default 300000)",
         "loop_guard": "C99 ABI v4 streaming repetition-loop circuit-breaker (default true)",
         "auto_vctx_offload": "opt-in automatic C99 L1->L3 SSD offload when cache is COLD with >=60% noise or L1 >=75%",
-        "resource_guard": "C99 ABI v6 hardware-adaptive RAM/VRAM/Commit watchdog + Windows Job limits",
+        "resource_guard": "C99 ABI v9 hardware-adaptive RAM/VRAM/Commit watchdog + Windows Job limits",
         "resource_warn_pct": "RAM warning threshold percent (0 = Auto hardware-adaptive 78-90%)",
         "resource_critical_pct": "RAM critical force-stop threshold percent (0 = Auto hardware-adaptive 90-97%)",
         "resource_vram_warn_pct": "GPU VRAM warning threshold percent (0 = Auto hardware-adaptive 85-94%)",

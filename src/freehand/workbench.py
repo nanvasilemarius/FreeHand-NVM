@@ -486,6 +486,26 @@ class Workbench:
                 float(budget["effective_used_percent"]) if budget is not None
                 else (round(min(100.0, (used_tokens * 100.0) / float(effective_window)), 1) if effective_window else 0.0)
             )
+            from freehand.runtime import (
+                compaction as _comp_mod,
+                resource_guard as _rg_mod,
+            )
+            comp_cfg = _comp_mod.settings(cfg)
+            _, ram_total_b = _rg_mod.probe_system_memory()
+            _, vram_total_b = _rg_mod.probe_gpu_vram()
+            calibration = _native_core.calibrate_auto_profile_native(
+                window_tokens=int(window) if window else 0,
+                effective_cap_percent=effective_cap_pct,
+                explicit_l1_budget=int(cfg.get("prebuffer_budget_tokens") or 0),
+                requested_threshold=int(comp_cfg.get("threshold_tokens") or 0),
+                requested_reserve=int(comp_cfg.get("reserve_tokens") or 0),
+                requested_keep_recent=int(comp_cfg.get("keep_recent_tokens") or 0),
+                ram_total_bytes=int(ram_total_b or 0),
+                vram_total_bytes=int(vram_total_b or 0),
+                is_compact_model=_vctx_presets.is_compact_model_name(
+                    str(cfg.get("model") or ""), int(window) if window else 0
+                ),
+            )
             return {
                 "preview": True,
                 "items": [],
@@ -517,6 +537,7 @@ class Workbench:
                     "prebuffer_budget_tokens": int(cfg.get("prebuffer_budget_tokens") or 0),
                     "core_engine": _native_core.engine_name(),
                     "core_abi_version": _native_core.native_abi_version(),
+                    "calibration": calibration,
                     "flash_io": _flash_io.flash_io_status_snapshot(),
                     "c99_profiler": _c99_profiler.profiler_snapshot(),
                     "offline_stack_bytes": 0,
@@ -537,6 +558,7 @@ class Workbench:
                                 preset_override=cfg.get("spider_preset"),
                                 physical_window_tokens=int(window) if window else 0,
                                 explicit_l1_budget=int(cfg.get("prebuffer_budget_tokens") or 0),
+                                effective_context_pct=effective_cap_pct,
                             ).items()
                             if k in ("effective_preset", "hardware_tier", "l1_budget_tokens", "min_reliability_pct", "max_hops")
                         },
@@ -851,12 +873,92 @@ class Workbench:
                         "effective_context_pct must be 25, 40, 50, or 100.")
             elif key == "cache_ttl":
                 require(value in ("5m", "1h"), "cache_ttl must be '5m' or '1h'.")
+            elif key == "prebuffer_budget_tokens":
+                require(type(value) is int and (value == 0 or 512 <= value <= 2_000_000),
+                        "prebuffer_budget_tokens must be 0 (Auto) or 512..2000000.")
             elif key in ("keep_reasoning_items", "auto_vctx_offload", "resource_guard"):
                 require(type(value) is bool, f"{key} must be true or false.")
             else:
                 raise WorkbenchError("Unsupported context default setting.")
             session.save_setting(key, value)
+            if data.get("session"):
+                from freehand.control import ControlError
+                try:
+                    c, _ = self.context(data)
+                    c.configure(key, value)
+                except (WorkbenchError, ControlError):
+                    pass
             return {"ok": True, "key": key, "value": value}
+        if action == "auto-calibrate-context":
+            from freehand.control import ControlError
+            from freehand.runtime import (
+                compaction as _comp_mod,
+                native_core as _native_core,
+                resource_guard as _rg_mod,
+                vctx_presets as _vctx_presets,
+            )
+            cfg = session.load_settings()
+            ctrl = None
+            if data.get("session"):
+                try:
+                    ctrl, _ = self.context(data)
+                    cfg = dict(ctrl.agent.cfg)
+                except (WorkbenchError, ControlError):
+                    ctrl = None
+            window = int(data.get("window_tokens") or session.resolve_context_window(cfg) or 0)
+            req_cap = int(data.get("effective_context_pct") or 0)
+            req_budget = int(data.get("prebuffer_budget_tokens") or 0)
+            _, ram_total_b = _rg_mod.probe_system_memory()
+            _, vram_total_b = _rg_mod.probe_gpu_vram()
+            model_name = str(cfg.get("model") or "")
+            calib = _native_core.calibrate_auto_profile_native(
+                window_tokens=window,
+                effective_cap_percent=req_cap,
+                explicit_l1_budget=req_budget,
+                requested_threshold=0,
+                requested_reserve=0,
+                requested_keep_recent=0,
+                ram_total_bytes=int(ram_total_b or 0),
+                vram_total_bytes=int(vram_total_b or 0),
+                is_compact_model=_vctx_presets.is_compact_model_name(model_name, window),
+            )
+            if data.get("apply") is True:
+                existing_comp = dict(cfg.get("compaction") or {}) if isinstance(cfg.get("compaction"), dict) else {}
+                next_comp = {
+                    "enabled": bool(data.get("enable_compaction", True)),
+                    "threshold_tokens": None,
+                    "reserve_tokens": int(calib["synced_reserve_tokens"]),
+                    "keep_recent_tokens": int(calib["synced_keep_recent_tokens"]),
+                }
+                if isinstance(existing_comp.get("model_overrides"), dict):
+                    next_comp["model_overrides"] = existing_comp["model_overrides"]
+                _comp_mod.validate(next_comp)
+                applied = {
+                    "effective_context_pct": int(
+                        req_cap if req_cap in (25, 40, 50, 100) else calib["recommended_effective_cap_pct"]
+                    ),
+                    "spider_preset": str(calib["recommended_spider_preset"]),
+                    "prebuffer_budget_tokens": int(req_budget if req_budget > 0 else 0),
+                    "auto_vctx_offload": True,
+                    "keep_reasoning_items": True,
+                    "resource_guard": True,
+                    "resource_warn_pct": 0,
+                    "resource_critical_pct": 0,
+                    "resource_vram_warn_pct": 0,
+                    "resource_vram_critical_pct": 0,
+                    "resource_debounce_ticks": 0,
+                    "compaction": next_comp,
+                }
+                for k, v in applied.items():
+                    session.save_setting(k, v)
+                if ctrl is not None:
+                    for k, v in applied.items():
+                        try:
+                            ctrl.configure(k, v)
+                        except ControlError:
+                            pass
+                return {"ok": True, "calibration": calib, "applied": applied}
+            return {"ok": True, "calibration": calib}
         if action == "resource-config":
             updates: dict[str, Any] = {}
             if "resource_guard" in data:
@@ -868,6 +970,17 @@ class Workbench:
                     val = float(data[k] or 0)
                     require(val == 0 or (50.0 <= val <= 99.5), f"{k} must be 0 (Auto) or 50..99.5.")
                     updates[k] = 0 if val == 0 else round(val, 1)
+            # Enforce warn < stop safeguard when both thresholds are manually provided.
+            if (updates.get("resource_warn_pct", 0) > 0 and updates.get("resource_critical_pct", 0) > 0
+                    and updates["resource_warn_pct"] >= updates["resource_critical_pct"]):
+                updates["resource_critical_pct"] = min(99.5, round(updates["resource_warn_pct"] + 1.0, 1))
+                if updates["resource_warn_pct"] >= updates["resource_critical_pct"]:
+                    updates["resource_warn_pct"] = round(updates["resource_critical_pct"] - 1.0, 1)
+            if (updates.get("resource_vram_warn_pct", 0) > 0 and updates.get("resource_vram_critical_pct", 0) > 0
+                    and updates["resource_vram_warn_pct"] >= updates["resource_vram_critical_pct"]):
+                updates["resource_vram_critical_pct"] = min(99.5, round(updates["resource_vram_warn_pct"] + 1.0, 1))
+                if updates["resource_vram_warn_pct"] >= updates["resource_vram_critical_pct"]:
+                    updates["resource_vram_warn_pct"] = round(updates["resource_vram_critical_pct"] - 1.0, 1)
             if "resource_debounce_ticks" in data:
                 deb = int(data["resource_debounce_ticks"] or 0)
                 require(0 <= deb <= 15, "resource_debounce_ticks must be 0 (Auto) or 1..15.")
@@ -887,6 +1000,7 @@ class Workbench:
             for k, v in updates.items():
                 session.save_setting(k, v)
             if data.get("session"):
+                from freehand.control import ControlError
                 try:
                     c, _ = self.context(data)
                     for k, v in updates.items():

@@ -45,6 +45,8 @@ SUBSYSTEM_NAMES = {
 }
 
 OP_NAMES = {
+    (2, 1): "compute_context_budget",
+    (2, 2): "calibrate_auto_profile",
     (4, 1): "plan_prebuffer_bridge",
     (5, 1): "serialize_index",
     (5, 2): "deserialize_index",

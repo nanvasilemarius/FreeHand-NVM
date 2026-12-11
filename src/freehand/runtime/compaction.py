@@ -146,7 +146,13 @@ def threshold(cfg: dict[str, Any], resolved: dict[str, Any]) -> int | None:
     fixed = resolved["threshold_tokens"]
     window = cfg.get("context_window")
     if isinstance(window, int) and window > 0:
-        limit = max(1, window - resolved["reserve_tokens"])
+        cap_pct = int(cfg.get("effective_context_pct") or 100)
+        if 25 <= cap_pct < 100:
+            eff_window = max(min(window, 2048), (window * cap_pct) // 100)
+        else:
+            eff_window = window
+        reserve = max(0, int(resolved["reserve_tokens"]))
+        limit = max(1, eff_window - reserve)
         return min(fixed, limit) if fixed is not None else limit
     return fixed
 

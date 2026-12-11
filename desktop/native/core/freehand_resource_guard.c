@@ -164,6 +164,17 @@ static void freehand_resource_resolve_vram_tier(uint64_t vram_total, freehand_re
     }
 }
 
+static void freehand_resource_enforce_warn_below_crit(uint32_t *warn_t, uint32_t *crit_t) {
+    if (*warn_t >= *crit_t) {
+        if ((*warn_t + 10u) <= (uint32_t)FREEHAND_RES_MAX_CRITICAL_TENTHS) {
+            *crit_t = *warn_t + 10u;
+        } else {
+            *crit_t = (uint32_t)FREEHAND_RES_MAX_CRITICAL_TENTHS;
+            *warn_t = *crit_t - 10u;
+        }
+    }
+}
+
 static void freehand_resource_resolve_profile(
     const freehand_resource_sample_t *sample,
     freehand_resource_profile_t *prof
@@ -185,6 +196,7 @@ static void freehand_resource_resolve_profile(
             sample->ram_critical_tenths, prof->ram_warn_tenths + 10u, FREEHAND_RES_MAX_CRITICAL_TENTHS
         );
     }
+    freehand_resource_enforce_warn_below_crit(&prof->ram_warn_tenths, &prof->ram_crit_tenths);
     if ((sample->vram_total_bytes > 0u) && (sample->vram_warn_tenths > 0u)) {
         prof->vram_warn_tenths = freehand_clamp_u32(
             sample->vram_warn_tenths, FREEHAND_RES_MIN_WARN_TENTHS, FREEHAND_RES_MAX_WARN_TENTHS
@@ -194,6 +206,9 @@ static void freehand_resource_resolve_profile(
         prof->vram_crit_tenths = freehand_clamp_u32(
             sample->vram_critical_tenths, prof->vram_warn_tenths + 10u, FREEHAND_RES_MAX_CRITICAL_TENTHS
         );
+    }
+    if (sample->vram_total_bytes > 0u) {
+        freehand_resource_enforce_warn_below_crit(&prof->vram_warn_tenths, &prof->vram_crit_tenths);
     }
     if (sample->debounce_ticks > 0u) {
         prof->debounce_ticks = freehand_clamp_u32(

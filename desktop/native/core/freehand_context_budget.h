@@ -71,9 +71,98 @@ typedef struct freehand_context_budget_report {
     bool is_overflowing;
 } freehand_context_budget_report_t;
 
+typedef enum freehand_calib_flags {
+    FREEHAND_CALIB_FLAG_NONE = 0u,
+    FREEHAND_CALIB_FLAG_ZERO_HEADROOM_FIXED = 1u,
+    FREEHAND_CALIB_FLAG_ZERO_KEEP_RECENT_FIXED = 2u,
+    FREEHAND_CALIB_FLAG_KEEP_RECENT_CLAMPED = 4u,
+    FREEHAND_CALIB_FLAG_THRESHOLD_LOW_CLAMPED = 8u,
+    FREEHAND_CALIB_FLAG_L1_CLAMPED_TO_WINDOW = 16u,
+    FREEHAND_CALIB_FLAG_VRAM_WINDOW_OVERSIZED = 32u,
+    FREEHAND_CALIB_FLAG_EFFECTIVE_CAP_APPLIED = 64u,
+    FREEHAND_CALIB_FLAG_HEADROOM_EXCESSIVE_CLAMPED = 128u
+} freehand_calib_flags_t;
+
+typedef enum freehand_spider_preset_id {
+    FREEHAND_SPIDER_PRESET_AUTO = 0u,
+    FREEHAND_SPIDER_PRESET_STRICT = 1u,
+    FREEHAND_SPIDER_PRESET_BALANCED = 2u,
+    FREEHAND_SPIDER_PRESET_DEEP = 3u
+} freehand_spider_preset_id_t;
+
+typedef struct freehand_auto_calib_input {
+    /* Must equal sizeof(freehand_auto_calib_input_t) == 72u. */
+    uint32_t struct_size;
+    /* Effective window cap percentage (0 = auto, else 25..100). */
+    uint32_t effective_cap_percent;
+    /* Non-zero when model is compact (<=8B) or constrained edge tier. */
+    uint32_t is_compact_model;
+    /* Reserved alignment padding (must be 0). */
+    uint32_t reserved_pad;
+    /* Active server/model physical context window in tokens (0 -> 32768). */
+    uint64_t window_tokens;
+    /* Explicit user L1/Pre-Buffer budget in tokens (0 = auto). */
+    uint64_t explicit_l1_budget;
+    /* User compaction threshold in tokens (0 = auto). */
+    uint64_t requested_threshold;
+    /* User compaction headroom/reserve in tokens (0 = auto/safeguard). */
+    uint64_t requested_reserve;
+    /* User keep-recent tokens (0 = auto/safeguard). */
+    uint64_t requested_keep_recent;
+    /* Total host physical RAM in bytes (0 = unknown/cloud). */
+    uint64_t ram_total_bytes;
+    /* Total GPU VRAM in bytes (0 = CPU-only/unknown). */
+    uint64_t vram_total_bytes;
+} freehand_auto_calib_input_t;
+
+typedef struct freehand_auto_calib_report {
+    /* Must equal sizeof(freehand_auto_calib_report_t) == 88u. */
+    uint32_t struct_size;
+    /* Bitmask of enum freehand_calib_flags indicating applied safeguards. */
+    uint32_t safeguard_flags;
+    /* Recommended effective window cap percentage (40, 50, or 100). */
+    uint32_t recommended_effective_cap_pct;
+    /* Recommended Spider preset ID (1=strict, 2=balanced, 3=deep). */
+    uint32_t recommended_spider_preset_id;
+    /* Recommended Q15 Spider reliability cutoff (6554..19661). */
+    uint32_t recommended_min_rel_q15;
+    /* Recommended Spider relaxation hops (1..3). */
+    uint32_t recommended_max_hops;
+    /* Recommended tool output micro-offload threshold in tokens. */
+    uint32_t recommended_micro_offload_tokens;
+    /* Recommended recent-turns tail preserved verbatim in L1. */
+    uint32_t recommended_keep_recent_turns;
+    /* Active effective window tokens after applying cap percentage. */
+    uint64_t effective_window_tokens;
+    /* Hardware-safe local server window ceiling based on RAM/VRAM tier. */
+    uint64_t hardware_safe_window_tokens;
+    /* Synchronized L1 / SSD Bridge / Spider Bridge budget in tokens. */
+    uint64_t synced_l1_budget_tokens;
+    /* Safeguard-clamped output headroom in tokens (never zero). */
+    uint64_t synced_reserve_tokens;
+    /* Safeguard-clamped compaction start threshold in tokens. */
+    uint64_t synced_threshold_tokens;
+    /* Safeguard-clamped keep-recent token budget (strictly < threshold). */
+    uint64_t synced_keep_recent_tokens;
+    /* Minimum safe output headroom for this effective window. */
+    uint64_t min_safe_reserve_tokens;
+} freehand_auto_calib_report_t;
+
+typedef char freehand_auto_calib_in_size_check[
+    (sizeof(freehand_auto_calib_input_t) == 72u) ? 1 : -1
+];
+typedef char freehand_auto_calib_out_size_check[
+    (sizeof(freehand_auto_calib_report_t) == 88u) ? 1 : -1
+];
+
 freehand_status_t freehand_compute_context_budget(
     const freehand_context_budget_input_t *input,
     freehand_context_budget_report_t *report_out
+);
+
+freehand_status_t freehand_calibrate_auto_profile(
+    const freehand_auto_calib_input_t *input,
+    freehand_auto_calib_report_t *report_out
 );
 
 #endif /* FREEHAND_NATIVE_CONTEXT_BUDGET_H */

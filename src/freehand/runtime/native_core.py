@@ -54,11 +54,48 @@ EXPECTED_ABI_V5_VERSION = 5
 EXPECTED_ABI_V6_VERSION = 6
 EXPECTED_ABI_V7_VERSION = 7
 EXPECTED_ABI_V8_VERSION = 8
+EXPECTED_ABI_V9_VERSION = 9
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
 VCTX_INDEX_HEADER_BYTES = 32
 VCTX_INDEX_RECORD_BYTES = 104
+
+
+class _AbiAutoCalibInput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("effective_cap_percent", ctypes.c_uint32),
+        ("is_compact_model", ctypes.c_uint32),
+        ("reserved_pad", ctypes.c_uint32),
+        ("window_tokens", ctypes.c_uint64),
+        ("explicit_l1_budget", ctypes.c_uint64),
+        ("requested_threshold", ctypes.c_uint64),
+        ("requested_reserve", ctypes.c_uint64),
+        ("requested_keep_recent", ctypes.c_uint64),
+        ("ram_total_bytes", ctypes.c_uint64),
+        ("vram_total_bytes", ctypes.c_uint64),
+    ]
+
+
+class _AbiAutoCalibReport(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("safeguard_flags", ctypes.c_uint32),
+        ("recommended_effective_cap_pct", ctypes.c_uint32),
+        ("recommended_spider_preset_id", ctypes.c_uint32),
+        ("recommended_min_rel_q15", ctypes.c_uint32),
+        ("recommended_max_hops", ctypes.c_uint32),
+        ("recommended_micro_offload_tokens", ctypes.c_uint32),
+        ("recommended_keep_recent_turns", ctypes.c_uint32),
+        ("effective_window_tokens", ctypes.c_uint64),
+        ("hardware_safe_window_tokens", ctypes.c_uint64),
+        ("synced_l1_budget_tokens", ctypes.c_uint64),
+        ("synced_reserve_tokens", ctypes.c_uint64),
+        ("synced_threshold_tokens", ctypes.c_uint64),
+        ("synced_keep_recent_tokens", ctypes.c_uint64),
+        ("min_safe_reserve_tokens", ctypes.c_uint64),
+    ]
 
 
 class _AbiContextInput(ctypes.Structure):
@@ -740,9 +777,18 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         library.freehand_abi_trace_reset.argtypes = []
         library.freehand_abi_trace_reset.restype = None
 
+    if hasattr(library, "freehand_abi_calibrate_auto_profile"):
+        library.freehand_abi_calibrate_auto_profile.argtypes = [
+            ctypes.POINTER(_AbiAutoCalibInput),
+            ctypes.c_size_t,
+            ctypes.POINTER(_AbiAutoCalibReport),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_calibrate_auto_profile.restype = ctypes.c_uint32
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1..v8 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v9 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -750,7 +796,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V8_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V9_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -2022,3 +2068,215 @@ def trace_reset_native() -> None:
     """Reset C99 ABI v8 trace ring buffer and profiler counters."""
     if _NATIVE_LIBRARY is not None and _NATIVE_ABI_VERSION >= 8:
         _NATIVE_LIBRARY.freehand_abi_trace_reset()
+
+
+_CALIB_FLAG_NAMES: tuple[tuple[int, str], ...] = (
+    (1, "zero_headroom_fixed"),
+    (2, "zero_keep_recent_fixed"),
+    (4, "keep_recent_clamped"),
+    (8, "threshold_low_clamped"),
+    (16, "l1_clamped_to_window"),
+    (32, "vram_window_oversized"),
+    (64, "effective_cap_applied"),
+    (128, "headroom_excessive_clamped"),
+)
+_SPIDER_PRESET_ID_MAP = {1: "strict", 2: "balanced", 3: "deep"}
+
+
+def _decode_calib_flags(flags: int) -> list[str]:
+    return [name for bit, name in _CALIB_FLAG_NAMES if (flags & bit) != 0]
+
+
+def _calibrate_auto_profile_python(
+    *,
+    window_tokens: int,
+    effective_cap_percent: int,
+    explicit_l1_budget: int,
+    requested_threshold: int,
+    requested_reserve: int,
+    requested_keep_recent: int,
+    ram_total_bytes: int,
+    vram_total_bytes: int,
+    is_compact_model: bool,
+) -> dict[str, Any]:
+    gib = 1073741824
+    window = max(2048, min(2_000_000, int(window_tokens))) if int(window_tokens) > 0 else 32768
+    rec_cap = 40 if window >= 524288 else 50
+    cap = int(effective_cap_percent) if 25 <= int(effective_cap_percent) <= 100 else rec_cap
+    eff_win = max(min(window, 2048), (window // 100) * cap + ((window % 100) * cap) // 100)
+    flags = 64 if cap < 100 else 0
+    if ram_total_bytes <= 0 and vram_total_bytes <= 0:
+        hw_safe = window
+    else:
+        ram_cap = window
+        if ram_total_bytes > 0:
+            if ram_total_bytes <= 8 * gib:
+                ram_cap = 16384
+            elif ram_total_bytes <= 16 * gib:
+                ram_cap = 32768
+            elif ram_total_bytes <= 32 * gib:
+                ram_cap = 65536
+            elif ram_total_bytes <= 64 * gib:
+                ram_cap = 131072
+            else:
+                ram_cap = 524288
+        vram_cap = window
+        if vram_total_bytes > 0:
+            if vram_total_bytes <= 6 * gib:
+                vram_cap = 16384
+            elif vram_total_bytes <= 10 * gib:
+                vram_cap = 32768
+            elif vram_total_bytes <= 16 * gib:
+                vram_cap = 65536
+            elif vram_total_bytes <= 32 * gib:
+                vram_cap = 131072
+            else:
+                vram_cap = 524288
+        hw_safe = min(ram_cap, vram_cap)
+    if hw_safe > 0 and window > hw_safe * 2:
+        flags |= 32
+    if is_compact_model or eff_win <= 36000:
+        preset_id, min_rel_q15, max_hops, micro_off, rec_turns, util_pct = 1, 14746, 2, 1800, 6, 72
+    elif eff_win >= 256000:
+        preset_id, min_rel_q15, max_hops, micro_off, rec_turns, util_pct = 2, 9830, 3, 4000, 16, 78
+    else:
+        preset_id, min_rel_q15, max_hops, micro_off, rec_turns, util_pct = (
+            2, 9830, 3, 3500, (14 if eff_win >= 120000 else 10), 78
+        )
+    auto_l1 = max(min(eff_win, 2048), (eff_win * util_pct) // 100)
+    if int(explicit_l1_budget) > 0:
+        if int(explicit_l1_budget) > window:
+            synced_l1 = window
+            flags |= 16
+        else:
+            synced_l1 = max(512, min(window, int(explicit_l1_budget)))
+    else:
+        synced_l1 = auto_l1
+    min_res = 1024 if eff_win >= 8192 else 512
+    max_res = max(min_res, min(16384, eff_win // 3))
+    auto_res = max(min(2048, max_res), min(max_res, eff_win // 5))
+    req_res = max(0, int(requested_reserve))
+    if req_res == 0:
+        synced_res = auto_res
+        flags |= 1
+    elif req_res < min_res:
+        synced_res = min_res
+        flags |= 1
+    elif req_res > max_res:
+        synced_res = max_res
+        flags |= 128
+    else:
+        synced_res = req_res
+    auto_thr = (eff_win - synced_res) if eff_win > synced_res else max(eff_win // 2, min(eff_win, 1024))
+    min_thr = max(min(auto_thr, 2048), eff_win // 4)
+    req_thr = max(0, int(requested_threshold))
+    if req_thr == 0:
+        synced_thr = auto_thr
+    elif req_thr < min_thr < auto_thr:
+        synced_thr = min_thr
+        flags |= 8
+    elif req_thr > auto_thr:
+        synced_thr = auto_thr
+        flags |= 64
+    else:
+        synced_thr = req_thr
+    max_rec = max(512, min(60000, (synced_thr * 40) // 100))
+    auto_rec = max(512, min(min(20000, max_rec), (synced_thr * 30) // 100))
+    req_rec = max(0, int(requested_keep_recent))
+    if req_rec == 0:
+        synced_rec = auto_rec
+        flags |= 2
+    elif req_rec > max_rec:
+        synced_rec = max_rec
+        flags |= 4
+    elif req_rec < 512:
+        synced_rec = 512
+        flags |= 2
+    else:
+        synced_rec = req_rec
+    return {
+        "engine": "python-fallback",
+        "abi_version": _NATIVE_ABI_VERSION,
+        "safeguard_flags": flags,
+        "safeguards": _decode_calib_flags(flags),
+        "recommended_effective_cap_pct": rec_cap,
+        "recommended_spider_preset": _SPIDER_PRESET_ID_MAP.get(preset_id, "balanced"),
+        "recommended_min_rel_pct": round((min_rel_q15 * 100.0) / 32768.0, 1),
+        "recommended_max_hops": max_hops,
+        "recommended_micro_offload_tokens": micro_off,
+        "recommended_keep_recent_turns": rec_turns,
+        "effective_window_tokens": eff_win,
+        "hardware_safe_window_tokens": hw_safe,
+        "synced_l1_budget_tokens": synced_l1,
+        "synced_reserve_tokens": synced_res,
+        "synced_threshold_tokens": synced_thr,
+        "synced_keep_recent_tokens": synced_rec,
+        "min_safe_reserve_tokens": min_res,
+    }
+
+
+def calibrate_auto_profile_native(
+    *,
+    window_tokens: int,
+    effective_cap_percent: int = 0,
+    explicit_l1_budget: int = 0,
+    requested_threshold: int = 0,
+    requested_reserve: int = 0,
+    requested_keep_recent: int = 0,
+    ram_total_bytes: int = 0,
+    vram_total_bytes: int = 0,
+    is_compact_model: bool = False,
+) -> dict[str, Any]:
+    """Compute synchronized, safeguarded context/L1/Spider/compaction budgets via C99 ABI v9."""
+    if _NATIVE_LIBRARY is not None and _NATIVE_ABI_VERSION >= 9:
+        c_in = _AbiAutoCalibInput(
+            struct_size=ctypes.sizeof(_AbiAutoCalibInput),
+            effective_cap_percent=max(0, int(effective_cap_percent)),
+            is_compact_model=1 if is_compact_model else 0,
+            reserved_pad=0,
+            window_tokens=max(0, int(window_tokens)),
+            explicit_l1_budget=max(0, int(explicit_l1_budget)),
+            requested_threshold=max(0, int(requested_threshold)),
+            requested_reserve=max(0, int(requested_reserve)),
+            requested_keep_recent=max(0, int(requested_keep_recent)),
+            ram_total_bytes=max(0, int(ram_total_bytes)),
+            vram_total_bytes=max(0, int(vram_total_bytes)),
+        )
+        c_rep = _AbiAutoCalibReport(struct_size=ctypes.sizeof(_AbiAutoCalibReport))
+        rc = _NATIVE_LIBRARY.freehand_abi_calibrate_auto_profile(
+            ctypes.byref(c_in), ctypes.sizeof(c_in), ctypes.byref(c_rep), ctypes.sizeof(c_rep),
+        )
+        if rc == 0:
+            flags = int(c_rep.safeguard_flags)
+            return {
+                "engine": "c99-native",
+                "abi_version": _NATIVE_ABI_VERSION,
+                "safeguard_flags": flags,
+                "safeguards": _decode_calib_flags(flags),
+                "recommended_effective_cap_pct": int(c_rep.recommended_effective_cap_pct),
+                "recommended_spider_preset": _SPIDER_PRESET_ID_MAP.get(
+                    int(c_rep.recommended_spider_preset_id), "balanced"
+                ),
+                "recommended_min_rel_pct": round((int(c_rep.recommended_min_rel_q15) * 100.0) / 32768.0, 1),
+                "recommended_max_hops": int(c_rep.recommended_max_hops),
+                "recommended_micro_offload_tokens": int(c_rep.recommended_micro_offload_tokens),
+                "recommended_keep_recent_turns": int(c_rep.recommended_keep_recent_turns),
+                "effective_window_tokens": int(c_rep.effective_window_tokens),
+                "hardware_safe_window_tokens": int(c_rep.hardware_safe_window_tokens),
+                "synced_l1_budget_tokens": int(c_rep.synced_l1_budget_tokens),
+                "synced_reserve_tokens": int(c_rep.synced_reserve_tokens),
+                "synced_threshold_tokens": int(c_rep.synced_threshold_tokens),
+                "synced_keep_recent_tokens": int(c_rep.synced_keep_recent_tokens),
+                "min_safe_reserve_tokens": int(c_rep.min_safe_reserve_tokens),
+            }
+    return _calibrate_auto_profile_python(
+        window_tokens=window_tokens,
+        effective_cap_percent=effective_cap_percent,
+        explicit_l1_budget=explicit_l1_budget,
+        requested_threshold=requested_threshold,
+        requested_reserve=requested_reserve,
+        requested_keep_recent=requested_keep_recent,
+        ram_total_bytes=ram_total_bytes,
+        vram_total_bytes=vram_total_bytes,
+        is_compact_model=is_compact_model,
+    )

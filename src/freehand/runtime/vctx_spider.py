@@ -764,6 +764,7 @@ def select_spider_bridge(
     physical_window_tokens: int = 0,
     preset_override: str = "auto",
     l1_budget_tokens: int = 0,
+    effective_context_pct: int = 100,
     pinned_page_ids: set[int] | None = None,
     min_reliability_pct_override: float | None = None,
     max_hops_override: int | None = None,
@@ -776,6 +777,7 @@ def select_spider_bridge(
         preset_override=preset_override,
         physical_window_tokens=physical_window_tokens,
         explicit_l1_budget=l1_budget_tokens,
+        effective_context_pct=effective_context_pct,
     )
     if min_reliability_pct_override is not None and float(min_reliability_pct_override) > 0:
         clamped_pct = max(5.0, min(95.0, float(min_reliability_pct_override)))

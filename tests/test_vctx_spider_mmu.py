@@ -31,7 +31,7 @@ def test_c99_abi_v3_and_bloom_parity():
         "plain natural language sentence without code symbols",
         "",
     ]
-    assert native_core.native_abi_version() in (0, 3, 4, 5, 6, 7, 8)
+    assert native_core.native_abi_version() in (0, 3, 4, 5, 6, 7, 8, 9)
     for text in samples:
         py_sym = vctx_spider.compute_symbol_bloom_py(text)
         c_sym = native_core.compute_symbol_bloom_native(text)
@@ -340,14 +340,14 @@ def test_preturn_context_defaults_propagate_to_new_session_and_ui_wiring(tmp_pat
 def test_six_tier_model_size_override_templates_validate_and_lookup():
     from freehand.runtime import compaction
 
-    assert len(vctx_presets.MODEL_SIZE_TEMPLATES) == 6
+    assert len(vctx_presets.MODEL_SIZE_TEMPLATES) >= 6
     tier_ids = [t["id"] for t in vctx_presets.MODEL_SIZE_TEMPLATES]
     assert tier_ids == [
-        "ultra_1b", "compact_3b_8b", "mid_14b_32b", "large_70b_128b", "frontier_200k", "extreme_1m"
+        "ultra_1b", "compact_3b_8b", "moe_8gb_32k", "mid_14b_32b", "large_70b_128b", "frontier_200k", "extreme_1m"
     ]
     overrides_map = {t["example_key"]: t["override"] for t in vctx_presets.MODEL_SIZE_TEMPLATES}
     validated = compaction.validate({"enabled": True, "model_overrides": overrides_map})
-    assert len(validated["model_overrides"]) == 6
+    assert len(validated["model_overrides"]) == len(vctx_presets.MODEL_SIZE_TEMPLATES)
 
     cfg_1b = {
         "provider": "openai-chat",

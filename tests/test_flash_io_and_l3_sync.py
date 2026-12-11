@@ -366,3 +366,109 @@ def test_hot_cache_hysteresis_prevents_tiny_per_turn_thrashing(tmp_path: Path):
     assert res["reason"] == "hot_cache_hysteresis_deferred"
     # Original output remains untouched so Strata keeps 95-98% KV cache reuse!
     assert items[1]["output"] == small_out
+
+
+def test_c99_abi_v9_auto_calibration_parity_and_safeguards():
+    """Verify C99 ABI v9 calibration matches Python fallback and fixes zero headroom / oversized 1M windows."""
+    kwargs = dict(
+        window_tokens=1_048_576,
+        effective_cap_percent=50,
+        explicit_l1_budget=0,
+        requested_threshold=0,
+        requested_reserve=0,
+        requested_keep_recent=0,
+        ram_total_bytes=16 * 1073741824,
+        vram_total_bytes=8 * 1073741824,
+        is_compact_model=False,
+    )
+    native_cal = native_core.calibrate_auto_profile_native(**kwargs)
+    py_cal = native_core._calibrate_auto_profile_python(**kwargs)
+    if native_core.native_abi_version() >= 9:
+        assert native_cal["engine"] == "c99-native"
+    for field in (
+        "safeguard_flags",
+        "effective_window_tokens",
+        "hardware_safe_window_tokens",
+        "synced_l1_budget_tokens",
+        "synced_reserve_tokens",
+        "synced_threshold_tokens",
+        "synced_keep_recent_tokens",
+        "recommended_effective_cap_pct",
+        "recommended_spider_preset",
+    ):
+        assert native_cal[field] == py_cal[field], f"Mismatch on {field}: {native_cal} vs {py_cal}"
+    assert native_cal["hardware_safe_window_tokens"] == 32768
+    assert "vram_window_oversized" in native_cal["safeguards"]
+    assert "zero_headroom_fixed" in native_cal["safeguards"]
+    assert "zero_keep_recent_fixed" in native_cal["safeguards"]
+    assert native_cal["synced_reserve_tokens"] >= 1024
+    assert 512 <= native_cal["synced_keep_recent_tokens"] < native_cal["synced_threshold_tokens"]
+
+    # Explicit 32k budget on 32k window must stay 32k (never snap back to 0/Auto).
+    cal_32k = native_core.calibrate_auto_profile_native(
+        window_tokens=32768,
+        effective_cap_percent=50,
+        explicit_l1_budget=32768,
+        requested_reserve=4096,
+        requested_keep_recent=60000,
+        ram_total_bytes=16 * 1073741824,
+        vram_total_bytes=8 * 1073741824,
+    )
+    assert cal_32k["synced_l1_budget_tokens"] == 32768
+    assert "keep_recent_clamped" in cal_32k["safeguards"]
+    assert cal_32k["synced_keep_recent_tokens"] < cal_32k["synced_threshold_tokens"]
+
+
+def test_resource_guard_warn_below_crit_safeguard():
+    """Overriding RAM Warn % above Auto RAM Stop % must never invert warn >= stop."""
+    native_core.reset_resource_guard_native()
+    rep = native_core.evaluate_resource_guard_native(
+        ram_used_bytes=8 * 1073741824,
+        ram_total_bytes=16 * 1073741824,
+        ram_warn_pct=96.0,
+        ram_critical_pct=0.0,
+    )
+    if rep is not None:
+        assert rep["eff_ram_warn_pct"] < rep["eff_ram_critical_pct"]
+
+
+def test_compaction_and_spider_honor_effective_context_pct():
+    """Verify compaction.threshold() and vctx_presets.resolve_spider_preset() honor effective_context_pct."""
+    from freehand.runtime import compaction, vctx_presets
+
+    cfg_full = {"context_window": 65536, "effective_context_pct": 100, "compaction": {"reserve_tokens": 4096}}
+    cfg_half = {"context_window": 65536, "effective_context_pct": 50, "compaction": {"reserve_tokens": 4096}}
+    assert compaction.threshold(cfg_full, compaction.settings(cfg_full)) == 65536 - 4096
+    assert compaction.threshold(cfg_half, compaction.settings(cfg_half)) == 32768 - 4096
+
+    pr_full = vctx_presets.resolve_spider_preset("qwen4-35b", physical_window_tokens=65536, effective_context_pct=100)
+    pr_half = vctx_presets.resolve_spider_preset("qwen4-35b", physical_window_tokens=65536, effective_context_pct=50)
+    assert pr_half["l1_budget_tokens"] < pr_full["l1_budget_tokens"]
+    assert any(t["id"] == "moe_8gb_32k" for t in vctx_presets.MODEL_SIZE_TEMPLATES)
+
+
+def test_workbench_persists_32k_budget_and_auto_calibrates(tmp_path, monkeypatch):
+    """Selecting 32k prebuffer_budget_tokens and running auto-calibrate must persist cleanly."""
+    from types import SimpleNamespace
+    from freehand import session as session_mod, workbench as wb_mod
+
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "home"))
+    hub = SimpleNamespace(sessions={}, workdir=tmp_path)
+    wb = wb_mod.Workbench(hub)
+    res_set = wb.post("context-defaults", {"key": "prebuffer_budget_tokens", "value": 32768})
+    assert res_set["ok"] is True
+    assert session_mod.load_settings().get("prebuffer_budget_tokens") == 32768
+
+    res_cal = wb.post("auto-calibrate-context", {"window_tokens": 32768, "prebuffer_budget_tokens": 32768, "apply": True})
+    assert res_cal["ok"] is True
+    saved = session_mod.load_settings()
+    assert saved["prebuffer_budget_tokens"] == 32768
+    assert saved["compaction"]["reserve_tokens"] >= 1024
+    assert saved["compaction"]["keep_recent_tokens"] >= 512
+    assert saved["effective_context_pct"] in (40, 50)
+    assert saved["auto_vctx_offload"] is True
+    assert saved["keep_reasoning_items"] is True
+
+    # Resource config warn >= crit safeguard on backend too.
+    res_rg = wb.post("resource-config", {"resource_warn_pct": 95.0, "resource_critical_pct": 90.0})
+    assert res_rg["updated"]["resource_warn_pct"] < res_rg["updated"]["resource_critical_pct"]
