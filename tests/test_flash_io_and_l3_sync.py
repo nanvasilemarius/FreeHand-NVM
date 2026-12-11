@@ -342,3 +342,27 @@ def test_8k_critical_offload_handles_bulky_function_call_on_turn_2(tmp_path: Pat
     fio_snap = flash_io.flash_io_status_snapshot()
     assert fio_snap["write_stats"]["append_payloads"] >= 1
     assert fio_snap["write_stats"]["append_bytes_written"] > 0
+
+
+def test_hot_cache_hysteresis_prevents_tiny_per_turn_thrashing(tmp_path: Path):
+    """While KV cache is HOT and physical load < 85%, tiny (<2000 char) offloads must defer."""
+    session_dir = tmp_path / "hysteresis_sess"
+    small_out = "grep_match_line_12345\n" * 18  # ~400 chars (<2000 char hysteresis floor)
+    items = [
+        {"role": "user", "content": "Inspect app " + ("context_payload_token " * 700)},
+        {"type": "function_call_output", "call_id": "c1", "output": small_out},
+        {"role": "assistant", "content": "Checking lines."},
+        {"role": "user", "content": "Continue."},
+    ]
+    res = vctx_spider.auto_offload_if_needed(
+        session_dir,
+        "Compact system prompt.",
+        items,
+        is_cold=False,
+        physical_window_tokens=8192,
+        effective_cap_pct=50,
+    )
+    assert res["triggered"] is False
+    assert res["reason"] == "hot_cache_hysteresis_deferred"
+    # Original output remains untouched so Strata keeps 95-98% KV cache reuse!
+    assert items[1]["output"] == small_out

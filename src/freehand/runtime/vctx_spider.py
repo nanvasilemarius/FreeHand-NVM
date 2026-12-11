@@ -1002,8 +1002,9 @@ def auto_offload_if_needed(
     critical_phys = (window > 0 and phys_used_pct >= 75.0) or (eff_window > 0 and eff_used_pct >= 95.0)
     tail_keep = 2 if critical_phys else 4
     tail_guard = max(0, len(items) - tail_keep)
-    paged_out = 0
-    saved_chars = 0
+    # Collect candidate mutations first so HOT-cache hysteresis can defer tiny (<2000 char) offloads
+    # that would otherwise bust a 95%+ KV prefix cache for ~60 tokens every turn.
+    pending_ops: list[tuple[Any, int]] = []
     for page in plan["pages"]:
         page_id = int(page["page_id"])
         item_idx = page_id - 2
@@ -1024,51 +1025,70 @@ def auto_offload_if_needed(
         if itype == "function_call_output" and isinstance(item.get("output"), str):
             out_s = item["output"]
             if len(out_s) > 160 and "[L3 SSD page #" not in out_s:
-                saved_chars += max(0, len(out_s) - len(stub))
-                item["output"] = stub
-                paged_out += 1
+                delta = max(0, len(out_s) - len(stub))
+                pending_ops.append((lambda it=item, st=stub: it.__setitem__("output", st), delta))
         elif itype == "function_call" and isinstance(item.get("arguments"), str):
             arg_s = item["arguments"]
             if len(arg_s) > 600 and "[L3 SSD page #" not in arg_s:
                 stub_json = json.dumps({"_l3_offloaded_page": page_id, "note": stub}, ensure_ascii=False)
-                saved_chars += max(0, len(arg_s) - len(stub_json))
-                item["arguments"] = stub_json
-                paged_out += 1
+                delta = max(0, len(arg_s) - len(stub_json))
+                pending_ops.append((lambda it=item, sj=stub_json: it.__setitem__("arguments", sj), delta))
         elif irole == "tool" and isinstance(item.get("content"), str):
             out_s = item["content"]
             if len(out_s) > 160 and "[L3 SSD page #" not in out_s:
-                saved_chars += max(0, len(out_s) - len(stub))
-                item["content"] = stub
-                paged_out += 1
+                delta = max(0, len(out_s) - len(stub))
+                pending_ops.append((lambda it=item, st=stub: it.__setitem__("content", st), delta))
         elif isinstance(item.get("tool_calls"), list):
-            changed = False
+            tc_targets: list[tuple[dict[str, Any], str]] = []
+            delta = 0
             for tc in item["tool_calls"]:
                 if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
                     arg_s = tc["function"].get("arguments")
                     if isinstance(arg_s, str) and len(arg_s) > 600 and "[L3 SSD page #" not in arg_s:
                         stub_json = json.dumps({"_l3_offloaded_page": page_id, "note": stub}, ensure_ascii=False)
-                        saved_chars += max(0, len(arg_s) - len(stub_json))
-                        tc["function"]["arguments"] = stub_json
-                        changed = True
-            if changed:
-                paged_out += 1
+                        delta += max(0, len(arg_s) - len(stub_json))
+                        tc_targets.append((tc["function"], stub_json))
+            if tc_targets:
+                pending_ops.append((
+                    lambda tlist=tc_targets: [fn.__setitem__("arguments", sj) for fn, sj in tlist],
+                    delta,
+                ))
         elif isinstance(item.get("content"), list):
-            changed = False
+            blk_targets: list[dict[str, Any]] = []
+            delta = 0
             for blk in item["content"]:
                 if isinstance(blk, dict) and blk.get("type") == "tool_result":
                     btxt = blk.get("content")
                     if isinstance(btxt, str) and len(btxt) > 160 and "[L3 SSD page #" not in btxt:
-                        saved_chars += max(0, len(btxt) - len(stub))
-                        blk["content"] = stub
-                        changed = True
-            if changed:
-                paged_out += 1
+                        delta += max(0, len(btxt) - len(stub))
+                        blk_targets.append(blk)
+            if blk_targets:
+                pending_ops.append((
+                    lambda blist=blk_targets, st=stub: [b.__setitem__("content", st) for b in blist],
+                    delta,
+                ))
         elif critical_phys and irole == "assistant" and isinstance(item.get("content"), str):
             asst_s = item["content"]
             if len(asst_s) > 800 and "[L3 SSD page #" not in asst_s:
-                saved_chars += max(0, len(asst_s) - len(stub))
-                item["content"] = stub
-                paged_out += 1
+                delta = max(0, len(asst_s) - len(stub))
+                pending_ops.append((lambda it=item, st=stub: it.__setitem__("content", st), delta))
+
+    candidate_saved = sum(d for _, d in pending_ops)
+    if (not is_cold) and (window == 0 or phys_used_pct < 85.0) and candidate_saved < 2000:
+        return {
+            "triggered": False,
+            "reason": "hot_cache_hysteresis_deferred",
+            "candidate_saved_chars": candidate_saved,
+            "noise_ratio_pct": noise_pct,
+            "effective_used_percent": eff_used_pct,
+            "engine": budget_engine,
+        }
+    paged_out = 0
+    saved_chars = 0
+    for apply_fn, delta in pending_ops:
+        apply_fn()
+        paged_out += 1
+        saved_chars += delta
     post_sync = sync_virtual_pages(
         session_dir,
         [{"role": "system", "content": prompt_text}] + list(items),

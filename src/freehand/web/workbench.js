@@ -1623,7 +1623,7 @@
                 top.append(el("span", "", `#${blk.block_id}`),
                   el("span", "", blk.archived ? "SSD" : isBase ? "BASE" : isPinned ? "PIN" : "GPU"));
                 tile.append(top, el("span", "ssd-tile-meta", `${blk.tokens}t · ${blk.content_key}`));
-                tile.addEventListener("click", async () => {
+                tile.addEventListener("click", guard(async () => {
                   if (blk.archived) {
                     const res = await post("ssd-bridge-restore", { session: sid, block_id: blk.block_id, confirm: true });
                     toast(`Restored SSD block #${res.restored_block_id} verbatim (CRC64 verified).`);
@@ -1634,7 +1634,7 @@
                   if (pinnedSet.has(blk.block_id)) pinnedSet.delete(blk.block_id);
                   else pinnedSet.add(blk.block_id);
                   renderBridgeGrid();
-                });
+                }));
                 gridBox.append(tile);
               }
               const ctrlRow = el("div", "ssd-bridge-controls");
@@ -1653,7 +1653,7 @@
                 budgetSel.append(o);
               }
               budgetSel.addEventListener("change", () => { bridgeBudget = Number(budgetSel.value); });
-              const stageBtn = button("Stage Selected → GPU Pre-Buffer", async () => {
+              const stageBtn = button("Stage Selected → GPU Pre-Buffer", guard(async () => {
                 const res = await post("ssd-bridge-stage", {
                   session: sid, confirm: true, focus: bridgeSearch,
                   pinned_blocks: [...pinnedSet], budget_tokens: bridgeBudget, keep_recent: 4,
@@ -1663,7 +1663,7 @@
                   ? `Bridged blocks [${(res.staged_ids || []).join(", ")}] to GPU · archived ${res.archived_items} blocks (${savedPct}% saved).`
                   : `Indexed ${res.bridge?.block_count || 0} blocks on SSD; all fit inside Pre-Buffer budget.`);
                 renderBreakdown();
-              }, "ink");
+              }), "ink");
               stageBtn.title = "Keep Block #1, pinned tiles, keyword matches, and recent tail in GPU memory; archive unselected blocks as 1-line SSD pointers (1-click restorable).";
               ctrlRow.append(searchBox, budgetSel, stageBtn);
               bridgeHost.replaceChildren(
@@ -1753,7 +1753,7 @@
                 if (linksTxt) {
                   tile.append(el("span", "ssd-tile-meta vctx-tile-links", `→ ${linksTxt}`));
                 }
-                tile.addEventListener("click", async () => {
+                tile.addEventListener("click", guard(async () => {
                   if (isPagedOut && pg.page_id >= 2) {
                     const res = await post("vctx-pagein", { session: sid, page_id: pg.page_id, confirm: true });
                     toast(`Paged-in virtual page #${res.paged_in_page_id} verbatim from L3 SSD (FNV-64a verified).`);
@@ -1765,7 +1765,7 @@
                   if (vctxPinned.has(pg.page_id)) vctxPinned.delete(pg.page_id);
                   else vctxPinned.add(pg.page_id);
                   renderVctxSpider();
-                });
+                }));
                 gridBox.append(tile);
               }
               const ctrlRow = el("div", "ssd-bridge-controls");
@@ -1831,16 +1831,16 @@
                 capSel.append(o);
               }
               capSel.addEventListener("change", () => { vctxBudget = Number(capSel.value); renderVctxSpider(); });
-              const verifyBtn = button("Verify L3 CRC64 & Canaries", async () => {
+              const verifyBtn = button("Verify L3 CRC64 & Canaries", guard(async () => {
                 const res = await request("vctx-verify", { session: sid });
                 const vf = res.flash_io || {};
                 toast(res.ok
-                  ? `Verified ${res.pages_checked} L3 pages (${vf.wave_count || 0}w/${vf.extent_count || 0}ext, ${vf.coalesced_requests || 0} merged, WRR ${vf.high_priority_count || 0}H/${vf.low_priority_count || 0}L) · C99 ABI v${vf.abi_version || res.health?.abi_version || 7} Canaries OK.`
+                  ? `Verified ${res.pages_checked} L3 pages (${vf.wave_count || 0}w/${vf.extent_count || 0}ext, ${vf.coalesced_requests || 0} merged, WRR ${vf.high_priority_count || 0}H/${vf.low_priority_count || 0}L) · C99 ABI v${vf.abi_version || res.health?.abi_version || 8} Canaries OK.`
                   : `Integrity fault detected: index_crc=${res.index_crc_ok}, corrupt_pages=${res.pages_corrupt}, faults=${vf.fault_count || 0}, canaries=${res.health?.bss_canaries_ok}.`);
                 renderVctxSpider();
-              }, "quiet-btn");
+              }), "quiet-btn");
               verifyBtn.title = "Re-read FHVC v1 dual-CRC64 index, verify every L3 page payload FNV-64a checksum on disk, and check C99 static BSS canary fences.";
-              const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", async () => {
+              const stageSpiderBtn = button("Stage Reliable Spider Path → L1 GPU", guard(async () => {
                 const res = await post("vctx-spider-stage", {
                   session: sid, confirm: true, focus: qBox.value,
                   pinned_pages: [...vctxPinned], budget_tokens: vctxBudget, preset: vctxPreset,
@@ -1853,7 +1853,7 @@
                   : `All ${res.report?.total_pages || 0} virtual pages fit inside L1 budget (${pruned} weak links pruned).`);
                 window.freehandContextPopover?.refresh(true);
                 renderBreakdown();
-              }, "ink");
+              }), "ink");
               stageSpiderBtn.title = "Run C99 Q15 Maximum-Reliability Path search, prune weak hallucination edges below cutoff, stage reliable causal branches to L1, and page out the rest to L3 NVMe/SSD.";
               ctrlRow.append(qBox, presetSel, cutoffSel, hopSel, symSel, capSel, verifyBtn, stageSpiderBtn);
               vctxHost.replaceChildren(
