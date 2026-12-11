@@ -1364,14 +1364,22 @@ class Agent:
             out = self.provider.send(self._summary_request or self, token, kind)
         except BaseException as exc:
             err_text = str(getattr(exc, "body", None) or exc)
-            self.log_event(
-                "ERROR", "stream",
-                f"Model request failed ({type(exc).__name__})",
-                latency_s=round(now() - t1, 3),
-                status=getattr(exc, "status", None),
-                code=getattr(exc, "code", None),
-                detail=err_text[:400],
-            )
+            cancelled = isinstance(exc, Cancelled) or self._cancel.is_set()
+            if cancelled:
+                self.log_event(
+                    "INFO", "stream",
+                    "Model request cancelled (socket closed cleanly)",
+                    latency_s=round(now() - t1, 3),
+                )
+            else:
+                self.log_event(
+                    "ERROR", "stream",
+                    f"Model request failed ({type(exc).__name__})",
+                    latency_s=round(now() - t1, 3),
+                    status=getattr(exc, "status", None),
+                    code=getattr(exc, "code", None),
+                    detail=err_text[:400],
+                )
             self._outcome(False, latency_s=round(now() - t1, 3), error_type=type(exc).__name__,
                           status=getattr(exc, "status", None), code=getattr(exc, "code", None),
                           error=err_text)
