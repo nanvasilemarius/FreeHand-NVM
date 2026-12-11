@@ -1301,13 +1301,14 @@
         const billsBox = el("div", "energy-bills");
         for (let i = 0; i < 5; i += 1) {
           const row = el("div", "energy-bill-row");
-          const aInp = textBox(String(ep.bills[i]?.amt ?? ""), "number", `#${i + 1} ${ep.currency}`);
+          const idxLbl = el("span", "energy-bill-idx", `#${i + 1}`);
+          const aInp = textBox(String(ep.bills[i]?.amt ?? ""), "number", `${ep.currency}`);
           aInp.min = "0"; aInp.step = "0.01";
-          const kInp = textBox(String(ep.bills[i]?.kwh ?? ""), "number", `#${i + 1} kWh`);
+          const kInp = textBox(String(ep.bills[i]?.kwh ?? ""), "number", "kWh");
           kInp.min = "0"; kInp.step = "0.1";
           aInp.addEventListener("input", () => { ep.bills[i] = { ...ep.bills[i], amt: aInp.value }; saveEp(); recalcEnergy(); });
           kInp.addEventListener("input", () => { ep.bills[i] = { ...ep.bills[i], kwh: kInp.value }; saveEp(); recalcEnergy(); });
-          row.append(aInp, kInp);
+          row.append(idxLbl, aInp, kInp);
           billsBox.append(row);
         }
         const billsDetails = disclosure(tr("Latest 1–5 electricity bills (Amount & kWh)", "最近 1–5 期电费账单（金额与 kWh）"), billsBox);

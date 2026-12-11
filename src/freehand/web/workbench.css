@@ -580,12 +580,14 @@ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { colo
 .calib-warn { font-size: 12px; line-height: 1.4; color: #f59e0b; }
 
 /* Usage -> Bill-based Local Energy & Self-Producer Estimator */
-.energy-card { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
+.energy-card { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 12px; }
 .energy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .energy-head h3 { margin: 0; font-size: 14px; }
-.energy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
-.energy-bills { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
-.energy-bill-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-.energy-bill-row input { width: 100%; min-width: 0; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-family: var(--mono); font-size: 11.5px; }
+.energy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+dialog.settings .energy-card :is(input[type="number"], select) { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; text-align: left; }
+.energy-bills { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.energy-bill-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.energy-bill-idx { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: 600; text-align: center; }
+dialog.settings .energy-bill-row input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-family: var(--mono); font-size: 12px; text-align: left; }
 .energy-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .energy-note { font-size: 11.5px; line-height: 1.42; color: var(--muted); }
