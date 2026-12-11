@@ -934,12 +934,13 @@ def auto_offload_if_needed(
       1) KV prefix cache is COLD and (noise_ratio >= 60% or effective_used >= 55%), OR
       2) L1 effective usage reaches critical pressure (>= 75%), preventing 100% overflow/rot.
     """
-    if len(items) < 8:
+    if len(items) < 4:
         return {"triggered": False, "reason": "too_short"}
     buckets = _estimate_bucket_tokens(prompt_text, items)
     total_used = sum(buckets.values())
     window = max(0, int(physical_window_tokens or 0))
     cap = int(effective_cap_pct) if int(effective_cap_pct or 100) in (25, 40, 50, 100) else 100
+    phys_used_pct = round(min(100.0, (total_used * 100.0) / float(window)), 1) if window > 0 else 0.0
     native_rep = native_core.compute_context_budget_native(
         system_tokens=buckets["system_tokens"],
         messages_tokens=buckets["messages_tokens"],
@@ -963,9 +964,9 @@ def auto_offload_if_needed(
         budget_engine = "python-fallback"
 
     reason = ""
-    if eff_window > 0 and eff_used_pct >= 75.0:
+    if (eff_window > 0 and eff_used_pct >= 75.0) or (window > 0 and phys_used_pct >= 75.0):
         reason = "l1_critical_pressure"
-    elif is_cold and (noise_pct >= 60.0 or (eff_window > 0 and eff_used_pct >= 55.0)):
+    elif len(items) >= 8 and is_cold and (noise_pct >= 60.0 or (eff_window > 0 and eff_used_pct >= 55.0)):
         reason = "cold_cache_high_noise" if noise_pct >= 60.0 else "cold_cache_window_load"
     if not reason:
         return {
@@ -996,13 +997,19 @@ def auto_offload_if_needed(
         l1_budget_tokens=target_budget,
     )
     staged_set = set(plan["staged_page_ids"])
-    tail_guard = max(0, len(items) - 4)
+    # Under high physical L1 pressure (>=75% of window), keep only the last 2 items hot so huge
+    # Turn-1 tool calls/outputs can be offloaded immediately instead of trapping an 8K session.
+    critical_phys = (window > 0 and phys_used_pct >= 75.0) or (eff_window > 0 and eff_used_pct >= 95.0)
+    tail_keep = 2 if critical_phys else 4
+    tail_guard = max(0, len(items) - tail_keep)
     paged_out = 0
     saved_chars = 0
     for page in plan["pages"]:
         page_id = int(page["page_id"])
         item_idx = page_id - 2
-        if page_id < 2 or page_id in staged_set or item_idx < 0 or item_idx >= tail_guard:
+        if page_id < 2 or item_idx < 0 or item_idx >= tail_guard:
+            continue
+        if (page_id in staged_set) and not (critical_phys and int(page.get("token_count", 0)) >= 400):
             continue
         item = items[item_idx]
         if not isinstance(item, dict):
@@ -1020,11 +1027,30 @@ def auto_offload_if_needed(
                 saved_chars += max(0, len(out_s) - len(stub))
                 item["output"] = stub
                 paged_out += 1
+        elif itype == "function_call" and isinstance(item.get("arguments"), str):
+            arg_s = item["arguments"]
+            if len(arg_s) > 600 and "[L3 SSD page #" not in arg_s:
+                stub_json = json.dumps({"_l3_offloaded_page": page_id, "note": stub}, ensure_ascii=False)
+                saved_chars += max(0, len(arg_s) - len(stub_json))
+                item["arguments"] = stub_json
+                paged_out += 1
         elif irole == "tool" and isinstance(item.get("content"), str):
             out_s = item["content"]
             if len(out_s) > 160 and "[L3 SSD page #" not in out_s:
                 saved_chars += max(0, len(out_s) - len(stub))
                 item["content"] = stub
+                paged_out += 1
+        elif isinstance(item.get("tool_calls"), list):
+            changed = False
+            for tc in item["tool_calls"]:
+                if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
+                    arg_s = tc["function"].get("arguments")
+                    if isinstance(arg_s, str) and len(arg_s) > 600 and "[L3 SSD page #" not in arg_s:
+                        stub_json = json.dumps({"_l3_offloaded_page": page_id, "note": stub}, ensure_ascii=False)
+                        saved_chars += max(0, len(arg_s) - len(stub_json))
+                        tc["function"]["arguments"] = stub_json
+                        changed = True
+            if changed:
                 paged_out += 1
         elif isinstance(item.get("content"), list):
             changed = False
@@ -1036,6 +1062,12 @@ def auto_offload_if_needed(
                         blk["content"] = stub
                         changed = True
             if changed:
+                paged_out += 1
+        elif critical_phys and irole == "assistant" and isinstance(item.get("content"), str):
+            asst_s = item["content"]
+            if len(asst_s) > 800 and "[L3 SSD page #" not in asst_s:
+                saved_chars += max(0, len(asst_s) - len(stub))
+                item["content"] = stub
                 paged_out += 1
     post_sync = sync_virtual_pages(
         session_dir,

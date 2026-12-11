@@ -276,3 +276,69 @@ def test_cli_vctx_verify_command(tmp_path: Path, capsys):
     assert out["pages_checked"] == 2
     assert out["flash_io"]["extent_count"] == 1
     assert out["flash_io"]["coalesced_requests"] == 1
+
+
+def test_c99_abi_v8_profiler_and_timestamped_trace_log(tmp_path: Path):
+    """C99 ABI v8 ring buffer drains timestamped JSONL events to log/c99_trace.jsonl and reports profiles."""
+    from freehand.runtime import c99_profiler
+
+    session_dir = tmp_path / "trace_sess"
+    native_core.trace_reset_native()
+    vctx_spider.sync_virtual_pages(
+        session_dir,
+        [{"role": "system", "content": "Sys"}, {"role": "user", "content": "Trace me"}],
+    )
+    vctx_spider.verify_virtual_store(session_dir)
+    logged_faults: list[str] = []
+    res = c99_profiler.drain_and_log_c99_trace(
+        session_dir,
+        log_event_fn=lambda lvl, sub, msg, **kw: logged_faults.append(f"{lvl}:{sub}:{msg}"),
+        phase="unit_test",
+    )
+    assert res["bss_canaries_ok"] is True
+    if native_core.native_abi_version() >= 8:
+        assert res["drained_count"] >= 2
+        log_file = c99_profiler.trace_log_path(session_dir)
+        assert log_file.is_file()
+        lines = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(lines) >= 2
+        assert all("ts_utc" in r and "ts_local" in r and "mono_us" in r and "subsystem" in r for r in lines)
+        subsystems_seen = {r["subsystem"] for r in lines}
+        assert "flash_io" in subsystems_seen
+        prof = c99_profiler.profiler_snapshot(session_dir)
+        assert prof["total_calls"] >= 2
+        assert prof["bss_canaries_ok"] is True
+
+
+def test_8k_critical_offload_handles_bulky_function_call_on_turn_2(tmp_path: Path):
+    """Under 8K critical pressure with only 4 items, bulky function_call arguments offload as valid JSON."""
+    session_dir = tmp_path / "tight_8k"
+    huge_script = "print('hello_cube')\n" * 400
+    orig_args = json.dumps({"command": f"cat << 'EOF' > cube.py\n{huge_script}\nEOF"})
+    items = [
+        {"role": "user", "content": "Build ASCII cube"},
+        {"type": "function_call", "call_id": "c1", "name": "bash", "arguments": orig_args},
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+        {"role": "assistant", "content": "Created cube.py."},
+    ]
+    res = vctx_spider.auto_offload_if_needed(
+        session_dir,
+        "Compact system prompt.",
+        items,
+        is_cold=False,
+        physical_window_tokens=2048,
+        effective_cap_pct=50,
+    )
+    assert res["triggered"] is True
+    assert res["paged_out_items"] >= 1
+    # Replaced function_call arguments MUST stay valid JSON on the wire!
+    parsed_stub = json.loads(items[1]["arguments"])
+    assert parsed_stub["_l3_offloaded_page"] == 3
+    # Verbatim original function_call is still intact on L3 SSD!
+    restored = vctx_spider.read_virtual_page(session_dir, 3)
+    assert restored is not None
+    assert restored["message"]["arguments"] == orig_args
+    # Flash-IO write stats recorded the batched append.
+    fio_snap = flash_io.flash_io_status_snapshot()
+    assert fio_snap["write_stats"]["append_payloads"] >= 1
+    assert fio_snap["write_stats"]["append_bytes_written"] > 0

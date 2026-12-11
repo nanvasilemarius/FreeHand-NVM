@@ -1415,26 +1415,54 @@
             const hlth = vc.health || {};
             const fio = bd.flash_io || vc.flash_io || {};
             const fioLast = fio.last_batch || {};
+            const fioWr = fio.write_stats || {};
+            const prof = bd.c99_profiler || {};
             const win = Number(bd.window_tokens) || 0;
             const used = Number(bd.used_tokens) || 0;
             const pct = Number(bd.used_percent) || 0;
             const summary = el("div", "ctx-grid");
-            const stat = (lbl, val) => {
+            const stat = (lbl, val, tip = "") => {
               const box = el("div", "ctx-stat");
+              if (tip) box.title = tip;
               box.append(el("span", "", lbl), el("b", "", val));
               return box;
             };
             const fioDetail = fioLast.total_requests
-              ? `${fioLast.wave_count || 0}w / ${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioLast.fault_count || 0} faults`
-              : `4 KiB waves (depth ${fio.default_wave_depth || 64}) · WRR QoS · Hardware-Agnostic L3`;
+              ? `${fioLast.wave_count || 0}w/${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioWr.append_payloads || 0}w-op · ${fioLast.fault_count || 0} faults`
+              : `${fioWr.append_payloads || 0} batched appends (${((fioWr.append_bytes_written || 0) / 1024).toFixed(1)} KB) · 4 KiB WRR · Hardware-Agnostic L3`;
+            const profSubTip = (prof.subsystems || [])
+              .filter((s) => s.calls > 0)
+              .map((s) => `${s.subsystem}: ${s.calls} calls, ${s.errors} err, ${s.items} items`)
+              .join("\n");
             summary.append(
-              stat(tr("Used / Window", "已用 / 窗口"), win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`),
-              stat("C99 Native Engine", `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 7} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`),
-              stat(tr("Flash-IO L3 Engine", "Flash-IO L3 引擎"), `${fio.engine || bd.core_engine || "python"} · ${fioDetail}`),
-              stat("Virtual Context (3-Layer)", `${vc.hardware_tier || "adaptive"} · ${hlth.max_pages || 4096}p (${hlth.record_bytes || 104}B) · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`),
-              stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`),
-              stat(tr("Tools", "工具"), `${(bd.tool_calls_tokens || 0).toLocaleString()}`),
-              stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—"),
+              stat(
+                tr("Used / Window", "已用 / 窗口"),
+                win ? `${used.toLocaleString()} / ${win.toLocaleString()} (${pct}%)` : `${used.toLocaleString()} tokens`,
+                "Current physical L1 prompt tokens sent on each model request vs. the server's configured context window (e.g. Strata 8K).",
+              ),
+              stat(
+                "C99 Native Engine",
+                `${bd.core_engine || "python"} · ABI v${bd.core_abi_version || 8} · ${hlth.bss_canaries_ok !== false ? "BSS Canaries OK" : "Canary Fault"}`,
+                "Freestanding MISRA-C:2023 / NASA Power-of-10 ISO C99 core bound via stdlib ctypes with zero heap allocation, branchless SWAR popcount, and dual 64-bit BSS canary fences.",
+              ),
+              stat(
+                tr("Flash-IO L3 Engine", "Flash-IO L3 引擎"),
+                `${fio.engine || bd.core_engine || "python"} · ${fioDetail}`,
+                "MFlashKV-inspired hardware-agnostic L3 I/O engine (works on CPU, Intel, AMD, ARM, and NVIDIA without CUDA). Uses 4 KiB extent coalescing, WRR High/Low QoS priority scheduling, per-request IoStatus fault isolation, and fsync-before-index durability.",
+              ),
+              stat(
+                tr("C99 Profiler & Trace", "C99 性能分析与追踪"),
+                `${prof.total_calls || 0} calls · ${prof.total_faults || 0} faults · ${prof.bss_canaries_ok !== false ? "OK" : "FAULT"}`,
+                `Zero-allocation 256-slot C99 ABI v8 ring-buffer profiler.\nTimestamped trace log: ${prof.log_path || "<session>/log/c99_trace.jsonl"}\n${profSubTip || "No active subsystem calls recorded yet."}`,
+              ),
+              stat(
+                "Virtual Context (3-Layer)",
+                `${vc.hardware_tier || "adaptive"} · ${hlth.max_pages || 4096}p (${hlth.record_bytes || 104}B) · L1 ${shortTok(vc.l1_budget_tokens || 0)} · ${vc.effective_preset || "auto"} >=${vc.min_reliability_pct ?? 30}%`,
+                "3-Layer Virtual Context MMU: L1 physical GPU/server window <-> L2 C99 Q15 Maximum-Reliability Spider Graph <-> L3 SSD FHVC v1 backing store (up to 4,096 verbatim pages).",
+              ),
+              stat(tr("System", "系统"), `${(bd.system_tokens || 0).toLocaleString()}`, "Tokens consumed by the system prompt and tool schema (switch to Compact Agent to cut ~750t down to ~40t)."),
+              stat(tr("Tools", "工具"), `${(bd.tool_calls_tokens || 0).toLocaleString()}`, "Tokens held by bash tool calls and tool outputs; bulky old calls/outputs are prime candidates for L1 -> L3 SSD offloading."),
+              stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—", "Remaining physical L1 tokens available for model thinking + generated output before hitting Max tokens."),
             );
             const saveDefault = async (key, value) => {
               await post("context-defaults", { key, value });
@@ -1675,21 +1703,23 @@
               const hlth = plan.health || {};
               const fio = plan.flash_io || {};
               const fioLast = fio.last_batch || {};
+              const fioWr = fio.write_stats || {};
+              const prof = plan.c99_profiler || {};
               const flow = el("div", "ssd-bridge-flow");
               const l3Node = el("span", "ssd-flow-node",
                 `L3 SSD: ${rep.total_pages || 0}/${hlth.max_pages || 4096}p (${shortTok(rep.virtual_total_tokens || 0)} virtual)`);
-              l3Node.title = `L3 NVMe/SSD Virtual Context Store (FHVC v1 dual-CRC64, ${hlth.record_bytes || 104}B/page, epoch #${plan.sync_epoch || 0}). Holds up to ${hlth.max_pages || 4096} virtual pages (~2M-4M tokens).`;
+              l3Node.title = `L3 NVMe/SSD Virtual Context Backing Store\n• Format: FHVC v1 dual-CRC64 (${hlth.record_bytes || 104}B/record, epoch #${plan.sync_epoch || 0})\n• Capacity: up to ${hlth.max_pages || 4096} verbatim pages (~2M-4M virtual tokens)\n• Durability: single-FD batched writes (${fioWr.append_payloads || 0} payloads, ${((fioWr.append_bytes_written || 0) / 1024).toFixed(1)} KB) with fsync before atomic .idx replace.`;
               const fioNode = el("span", "ssd-flow-node",
                 fioLast.total_requests
-                  ? `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 7}): ${fioLast.wave_count || 0}w · ${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioLast.fault_count || 0} faults`
-                  : `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 7}): 4 KiB WRR · Hardware-Agnostic L3`);
-              fioNode.title = `Hardware-agnostic Flash-IO Engine (${fio.engine || plan.engine}, zero CUDA lock-in — works on CPU/Intel/AMD/ARM/NVIDIA). Wave depth ${fio.default_wave_depth || 64}, 4 KiB extent coalescing, WRR High/Low QoS, per-request IoStatus fault isolation, BSS Canaries: ${fio.bss_canaries_ok !== false ? "OK" : "FAULT"}.`;
+                  ? `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 8}): ${fioLast.wave_count || 0}w · ${fioLast.extent_count || 0}ext (${fioLast.coalesced_requests || 0} merged) · WRR ${fioLast.high_priority_count || 0}H/${fioLast.low_priority_count || 0}L · ${fioLast.fault_count || 0} faults`
+                  : `Flash-IO (ABI v${fio.abi_version || plan.abi_version || 8}): ${fioWr.append_payloads || 0} writes · 4 KiB WRR · ${prof.total_calls || 0} C99 calls (${prof.total_faults || 0} err)`);
+              fioNode.title = `Hardware-Agnostic Flash-IO & C99 Profiler (${fio.engine || plan.engine} ABI v${fio.abi_version || plan.abi_version || 8})\n• Hardware Mode: zero CUDA/kernel lock-in (CPU, Intel, AMD, ARM, GTX 1000+, RTX)\n• Read Pipeline: 2-phase waves (depth ${fio.default_wave_depth || 64}), 4 KiB extent coalescing (Fused/Pipelined), O(N) monotonic fast-path\n• QoS Arbitration: WRR High (pinned/active) vs Low (speculative/verify)\n• Fault Isolation: per-request IoStatus (SUCCESS / BOUNDS_ERR / IO_ERR / CORRUPT_CRC)\n• C99 Trace Log: ${prof.log_path || "log/c99_trace.jsonl"} (${prof.total_calls || 0} calls, ${prof.total_faults || 0} faults, BSS Canaries: ${fio.bss_canaries_ok !== false ? "OK" : "FAULT"})`;
               const l2Node = el("span", "ssd-flow-node bridge",
                 `L2 Spider (${pr.effective_preset || "balanced"} · >=${pr.min_reliability_pct ?? 30}% · ${rep.spider_hops_executed ?? 0}/${pr.max_hops ?? 3}h): ${rep.pruned_weak_edges || 0} weak pruned`);
-              l2Node.title = `C99 ABI v${plan.abi_version || 7} (${plan.engine}) · BSS Canaries: ${hlth.bss_canaries_ok !== false ? "OK" : "FAULT"} · Symbol weight ${pr.symbol_weight_pct ?? 65}% · Hard hallucination cutoff.`;
+              l2Node.title = `L2 C99 Maximum-Reliability Spider Chain Bridge\n• Engine: C99 ABI v${plan.abi_version || 8} (${plan.engine}) · BSS Canaries: ${hlth.bss_canaries_ok !== false ? "OK" : "FAULT"}\n• Scoring: Q15 fixed-point Dual Bloom (Symbol ${pr.symbol_weight_pct ?? 65}% / Keyword ${100 - (pr.symbol_weight_pct ?? 65)}%) with branchless zero-overlap short-circuit\n• Hallucination Guard: prunes weak branches below ${pr.min_reliability_pct ?? 30}% reliability (${rep.pruned_weak_edges || 0} pruned across ${rep.spider_hops_executed ?? 0} hops).`;
               const l1Node = el("span", "ssd-flow-node gpu",
                 `L1 GPU (${pr.hardware_tier || "adaptive"}): ${rep.staged_pages || 0}p · ${shortTok(rep.staged_tokens || 0)} / ${shortTok(pr.l1_budget_tokens || 0)}`);
-              l1Node.title = `Hardware-adaptive L1 physical working window (${rep.saved_percent ?? 0}% saved vs full virtual pool).`;
+              l1Node.title = `L1 Physical Working Window (${pr.hardware_tier || "adaptive"})\n• Staged: ${rep.staged_pages || 0} pages (${shortTok(rep.staged_tokens || 0)} tokens) within ${shortTok(pr.l1_budget_tokens || 0)} budget\n• Savings: ${rep.saved_percent ?? 0}% virtual tokens kept off GPU on L3 SSD with verbatim O(1) page-in.`;
               flow.append(l3Node, el("span", "", "→"), fioNode, el("span", "", "→"), l2Node, el("span", "", "→"), l1Node);
 
               const gridBox = el("div", "ssd-block-grid");
@@ -1697,6 +1727,7 @@
                 const isBase = pg.page_id === 1;
                 const isPinned = isBase || vctxPinned.has(pg.page_id);
                 const isPagedOut = pg.is_paged_out !== undefined ? Boolean(pg.is_paged_out) : pg.layer === "L3_SSD";
+                const qosClass = isPinned ? "HIGH (WRR Priority)" : "LOW (WRR Speculative)";
                 const linksTxt = (pg.links || []).map((l) => `#${l.target_id}(${l.weight_pct}%)`).join(" ");
                 const tile = el("button", "ssd-tile"
                   + (isBase ? " is-base" : "")
@@ -1704,11 +1735,14 @@
                   + (isPagedOut ? " is-archived" : "")
                   + (pg.reliability_pct >= (pr.min_reliability_pct || 30) ? " is-match" : ""));
                 tile.type = "button";
-                tile.title = `Page #${pg.page_id} · ${pg.layer} · Reliability ${pg.reliability_pct}% · ${pg.token_count} tok · ${pg.payload_bytes_u32 || 0}B · CRC64=${pg.crc64_hex || ""}`
+                tile.title = `Virtual Page #${pg.page_id}\n`
+                  + `• Residence: ${pg.resident_layer || (isPagedOut ? "L3_SSD" : "L1_GPU")} (Planned: ${pg.staged ? "STAGE -> L1" : "KEEP ON L3"})\n`
+                  + `• Flash-IO QoS: ${qosClass} · Offset: ${pg.payload_offset_u64 || 0}B · Size: ${pg.payload_bytes_u32 || 0}B · CRC64: ${pg.crc64_hex || ""}\n`
+                  + `• Spider Q15 Reliability: ${pg.reliability_pct}% (${pg.reliability_q15 || 0}/32768) · Tokens: ${pg.token_count}`
                   + (pg.micro_offloaded ? " · Micro-offloaded tool output" : "")
-                  + (linksTxt ? `\nSpider links: ${linksTxt}` : "")
-                  + (isPagedOut ? "\nClick to Page-In verbatim from L3 SSD (FNV-64a CRC verified)" : isBase ? "\nPinned base page" : "\nClick to pin/unpin in L1 Spider Bridge")
-                  + (pg.preview ? `\n${pg.preview}` : "");
+                  + (linksTxt ? `\n• Spider Outgoing Links: ${linksTxt}` : "")
+                  + (isPagedOut ? "\n• Action: Click to Page-In verbatim from L3 SSD (FNV-64a CRC verified)" : isBase ? "\n• Action: Pinned system base page" : "\n• Action: Click to pin/unpin in L1 Spider Bridge")
+                  + (pg.preview ? `\n\nPreview: ${pg.preview}` : "");
                 const top = el("span", "ssd-tile-id");
                 top.append(el("span", "", `#${pg.page_id}`),
                   el("span", "", isBase ? "BASE" : isPagedOut ? "L3" : isPinned ? "PIN" : "L1"));

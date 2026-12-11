@@ -56,6 +56,7 @@ WIN_C_SOURCES = [
     CORE_DIR / "freehand_resource_guard.c",
     CORE_DIR / "freehand_token_estimator.c",
     CORE_DIR / "freehand_flash_io.c",
+    CORE_DIR / "freehand_c99_trace.c",
     CORE_DIR / "freehand_native_abi.c",
     WIN_DIR / "freehand_windows_encoding.c",
     WIN_DIR / "freehand_windows_server.c",
@@ -86,6 +87,7 @@ CORE_ONLY_SOURCES = [
     CORE_DIR / "freehand_resource_guard.c",
     CORE_DIR / "freehand_token_estimator.c",
     CORE_DIR / "freehand_flash_io.c",
+    CORE_DIR / "freehand_c99_trace.c",
     CORE_DIR / "freehand_native_abi.c",
 ]
 

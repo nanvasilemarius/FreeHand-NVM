@@ -2347,21 +2347,21 @@
     if (lc !== "zh" && EXTRA[lc]) Object.assign(EXTRA[lc], entries);
   }
   const FLASH_IO_I18N = {
-    zh: { "Flash-IO L3 Engine": "Flash-IO L3 引擎" },
-    de: { "Flash-IO L3 Engine": "Flash-IO L3-Engine" },
-    fr: { "Flash-IO L3 Engine": "Moteur Flash-IO L3" },
-    es: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
-    it: { "Flash-IO L3 Engine": "Motore Flash-IO L3" },
-    pt: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
-    nl: { "Flash-IO L3 Engine": "Flash-IO L3-engine" },
-    pl: { "Flash-IO L3 Engine": "Silnik Flash-IO L3" },
-    ro: { "Flash-IO L3 Engine": "Motor Flash-IO L3" },
-    el: { "Flash-IO L3 Engine": "Μηχανή Flash-IO L3" },
-    sv: { "Flash-IO L3 Engine": "Flash-IO L3-motor" },
-    ja: { "Flash-IO L3 Engine": "Flash-IO L3 エンジン" },
-    id: { "Flash-IO L3 Engine": "Mesin Flash-IO L3" },
-    hi: { "Flash-IO L3 Engine": "Flash-IO L3 इंजन" },
-    ar: { "Flash-IO L3 Engine": "محرك Flash-IO L3" },
+    zh: { "Flash-IO L3 Engine": "Flash-IO L3 引擎", "C99 Profiler & Trace": "C99 性能分析与追踪" },
+    de: { "Flash-IO L3 Engine": "Flash-IO L3-Engine", "C99 Profiler & Trace": "C99-Profiler & Trace" },
+    fr: { "Flash-IO L3 Engine": "Moteur Flash-IO L3", "C99 Profiler & Trace": "Profileur & Trace C99" },
+    es: { "Flash-IO L3 Engine": "Motor Flash-IO L3", "C99 Profiler & Trace": "Perfilador y Traza C99" },
+    it: { "Flash-IO L3 Engine": "Motore Flash-IO L3", "C99 Profiler & Trace": "Profiler e Traccia C99" },
+    pt: { "Flash-IO L3 Engine": "Motor Flash-IO L3", "C99 Profiler & Trace": "Profiler e Rastreamento C99" },
+    nl: { "Flash-IO L3 Engine": "Flash-IO L3-engine", "C99 Profiler & Trace": "C99-profiler & trace" },
+    pl: { "Flash-IO L3 Engine": "Silnik Flash-IO L3", "C99 Profiler & Trace": "Profiler i Śledzenie C99" },
+    ro: { "Flash-IO L3 Engine": "Motor Flash-IO L3", "C99 Profiler & Trace": "Profiler și Trace C99" },
+    el: { "Flash-IO L3 Engine": "Μηχανή Flash-IO L3", "C99 Profiler & Trace": "Προφίλ & Ιχνηλάτηση C99" },
+    sv: { "Flash-IO L3 Engine": "Flash-IO L3-motor", "C99 Profiler & Trace": "C99-profiler & spårning" },
+    ja: { "Flash-IO L3 Engine": "Flash-IO L3 エンジン", "C99 Profiler & Trace": "C99 プロファイラ＆トレース" },
+    id: { "Flash-IO L3 Engine": "Mesin Flash-IO L3", "C99 Profiler & Trace": "Profiler & Jejak C99" },
+    hi: { "Flash-IO L3 Engine": "Flash-IO L3 इंजन", "C99 Profiler & Trace": "C99 प्रोफाइलर और ट्रेस" },
+    ar: { "Flash-IO L3 Engine": "محرك Flash-IO L3", "C99 Profiler & Trace": "محلل وتتبع C99" },
   };
   Object.assign(zh, FLASH_IO_I18N.zh);
   for (const [lc, entries] of Object.entries(FLASH_IO_I18N)) {

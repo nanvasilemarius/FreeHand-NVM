@@ -56,6 +56,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import event_log as _event_log
     from . import native_core as _native_core
     from . import resource_guard as _resource_guard
+    from . import c99_profiler as _c99_profiler
     from . import ssd_bridge as _ssd_bridge
     from . import vctx_spider as _vctx_spider
     from . import providers as _providers
@@ -70,6 +71,7 @@ except ImportError:                    # run as a script (container mode): its o
     import event_log as _event_log  # noqa: E402
     import native_core as _native_core  # noqa: E402
     import resource_guard as _resource_guard  # noqa: E402
+    import c99_profiler as _c99_profiler  # noqa: E402
     import ssd_bridge as _ssd_bridge  # noqa: E402
     import vctx_spider as _vctx_spider  # noqa: E402
     import providers as _providers  # noqa: E402
@@ -1323,7 +1325,7 @@ class Agent:
                     "Local server KV cache reset/reloaded; switching session cache state to COLD",
                 )
         if (self.cfg.get("auto_vctx_offload") and not self._compacting
-                and self._summary_request is None and len(self.items) >= 8):
+                and self._summary_request is None and len(self.items) >= 4):
             try:
                 off = _vctx_spider.auto_offload_if_needed(
                     self.state_dir.parent,
@@ -1420,6 +1422,10 @@ class Agent:
             )
             fio = v_sync.get("flash_io") or {}
             fio_last = fio.get("last_batch") or {}
+            fio_wr = fio.get("write_stats") or {}
+            trace_res = _c99_profiler.drain_and_log_c99_trace(
+                self.state_dir.parent, log_event_fn=self.log_event, phase="turn_sync",
+            )
             self.log_event(
                 "DEBUG", "vctx", "Synced 3-layer virtual context",
                 pages=v_sync.get("page_count"), l1_pages=v_sync.get("l1_gpu_pages"),
@@ -1428,6 +1434,10 @@ class Agent:
                 flash_waves=fio_last.get("wave_count", 0),
                 flash_extents=fio_last.get("extent_count", 0),
                 flash_coalesced=fio_last.get("coalesced_requests", 0),
+                flash_writes=fio_wr.get("append_payloads", 0),
+                flash_written_b=fio_wr.get("append_bytes_written", 0),
+                c99_trace_events=trace_res.get("drained_count", 0),
+                c99_faults=trace_res.get("total_faults", 0),
             )
             health = _native_core.vctx_health_status_native()
             if health and not health.get("bss_canaries_ok", True):
@@ -2159,6 +2169,29 @@ class Agent:
             empty_replies = 0
             if progress is not None:
                 progress.observe(reply)
+            # Normalize truncated tool_call JSON ONCE before storing into self.items so subsequent
+            # turns keep a byte-stable prefix and preserve local server (Strata/llama.cpp) KV reuse.
+            if resp.get("status") == "incomplete":
+                for it in new_items:
+                    if not isinstance(it, dict):
+                        continue
+                    if it.get("type") == "function_call" and isinstance(it.get("arguments"), str):
+                        try:
+                            json.loads(it["arguments"])
+                        except ValueError:
+                            it["arguments"] = json.dumps(
+                                {"_truncated_arguments": it["arguments"][:300]}, ensure_ascii=False
+                            )
+                    if isinstance(it.get("tool_calls"), list):
+                        for tc in it["tool_calls"]:
+                            fn = tc.get("function") if isinstance(tc, dict) else None
+                            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                                try:
+                                    json.loads(fn["arguments"])
+                                except ValueError:
+                                    fn["arguments"] = json.dumps(
+                                        {"_truncated_arguments": fn["arguments"][:300]}, ensure_ascii=False
+                                    )
             self.items.extend(new_items)
             if resp.get("status") == "incomplete":
                 self.notes.append(f"[harness] the model response was cut off: {json.dumps(resp.get('incomplete_details'))}")
@@ -2200,6 +2233,43 @@ class Agent:
             self.save_transcript()
             self.save_meta()
             self.log(self.status_line()[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
+            # Break Max-tokens death spirals on the FIRST truncated turn near the physical window edge.
+            if resp.get("status") == "incomplete":
+                win_tok = int(self.cfg.get("context_window") or 0)
+                if win_tok > 0 and int(m.get("last_context_tokens") or 0) >= int(win_tok * 0.78):
+                    freed = False
+                    if self.cfg.get("auto_vctx_offload") and len(self.items) >= 4:
+                        try:
+                            off2 = _vctx_spider.auto_offload_if_needed(
+                                self.state_dir.parent,
+                                self.prompt,
+                                self.items,
+                                is_cold=True,
+                                model_name=str(self.cfg.get("model") or ""),
+                                physical_window_tokens=win_tok,
+                                effective_cap_pct=int(self.cfg.get("effective_context_pct") or 100),
+                                preset_override=str(self.cfg.get("spider_preset") or "auto"),
+                                explicit_budget_tokens=int(self.cfg.get("prebuffer_budget_tokens") or 0),
+                            )
+                            if off2.get("triggered"):
+                                _ssd_bridge.sync_session_blocks(self.state_dir, self.prompt, self.tools, self.items)
+                                self.save_transcript()
+                                freed = True
+                                self.log_event(
+                                    "INFO", "vctx",
+                                    f"Recovered from Max-tokens cut-off via L1->L3 offload ({off2['paged_out_items']} item(s), {off2['saved_chars']} chars)",
+                                    paged_out=off2["paged_out_items"], saved_chars=off2["saved_chars"],
+                                )
+                        except OSError:
+                            pass
+                    if (not freed) and (not overflow_compacted):
+                        self.log_event(
+                            "INFO", "harness",
+                            "Response truncated near physical context ceiling; proactively compacting to break Max-tokens loop",
+                            context_tokens=int(m.get("last_context_tokens") or 0), window_tokens=win_tok,
+                        )
+                        if self.compact_context(force=True):
+                            overflow_compacted = True
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
             if not calls and resp.get("status") != "incomplete":
                 return ("replied" if interactive else "done"), reply

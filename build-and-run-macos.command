@@ -62,6 +62,7 @@ CORE_SOURCES=(
   "$NATIVE_DIR/core/freehand_resource_guard.c"
   "$NATIVE_DIR/core/freehand_token_estimator.c"
   "$NATIVE_DIR/core/freehand_flash_io.c"
+  "$NATIVE_DIR/core/freehand_c99_trace.c"
   "$NATIVE_DIR/core/freehand_native_abi.c"
 )
 

@@ -500,12 +500,20 @@ uint32_t freehand_abi_vctx_wire_spider_web(
     uint16_t symbol_weight_q15
 )
 {
+    uint32_t rc = 0u;
+
     if (page_struct_size != sizeof(freehand_vctx_page_t)) {
+        freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_VCTX_SPIDER, 1u, (uint32_t)FREEHAND_VCTX_ERR_RANGE, page_count, 0u, 0u);
         return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
     }
-    return (uint32_t)freehand_vctx_wire_spider_web(
+    rc = (uint32_t)freehand_vctx_wire_spider_web(
         pages, page_count, temperature_q15, symbol_weight_q15
     );
+    freehand_c99_trace_record(
+        (uint32_t)FREEHAND_SUBSYS_VCTX_SPIDER, 1u, rc, page_count,
+        (uint32_t)symbol_weight_q15, (uint64_t)page_count * (uint64_t)sizeof(freehand_vctx_page_t)
+    );
+    return rc;
 }
 
 uint32_t freehand_abi_vctx_serialize_index(
@@ -557,17 +565,27 @@ uint32_t freehand_abi_vctx_select_spider_bridge(
     size_t report_struct_size
 )
 {
+    uint32_t rc = 0u;
+
     if ((page_struct_size != sizeof(freehand_vctx_page_t))
         || (config_struct_size != sizeof(freehand_vctx_spider_config_t))
         || (report_struct_size != sizeof(freehand_vctx_spider_report_t))) {
+        freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_VCTX_PAGER, 1u, (uint32_t)FREEHAND_VCTX_ERR_RANGE, page_count, 0u, 0u);
         return (uint32_t)FREEHAND_VCTX_ERR_RANGE;
     }
     if (output_capacity < page_count) {
+        freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_VCTX_PAGER, 1u, (uint32_t)FREEHAND_VCTX_ERR_BUFFER_SMALL, page_count, output_capacity, 0u);
         return (uint32_t)FREEHAND_VCTX_ERR_BUFFER_SMALL;
     }
-    return (uint32_t)freehand_vctx_select_spider_bridge(
+    rc = (uint32_t)freehand_vctx_select_spider_bridge(
         pages, page_count, config, stage_mask_out, reliability_out_q15, report_out
     );
+    freehand_c99_trace_record(
+        (uint32_t)FREEHAND_SUBSYS_VCTX_PAGER, 1u, rc, page_count,
+        (report_out != NULL) ? report_out->staged_pages : 0u,
+        (report_out != NULL) ? report_out->virtual_total_tokens : 0u
+    );
+    return rc;
 }
 
 uint32_t freehand_abi_vctx_health_status(
@@ -587,7 +605,8 @@ uint32_t freehand_abi_vctx_health_status(
         && freehand_stream_guard_canaries_healthy()
         && freehand_resource_guard_canaries_healthy()
         && freehand_token_estimator_canaries_healthy()
-        && freehand_flash_io_canaries_healthy()) ? 1u : 0u;
+        && freehand_flash_io_canaries_healthy()
+        && freehand_c99_trace_canaries_healthy()) ? 1u : 0u;
     *max_hops_out = (uint32_t)FREEHAND_VCTX_MAX_HOPS;
     return (uint32_t)FREEHAND_VCTX_OK;
 }
@@ -630,12 +649,22 @@ uint32_t freehand_abi_evaluate_resource_guard(
     size_t report_struct_size
 )
 {
+    uint32_t rc = 0u;
+
     if ((sample == NULL) || (report_out == NULL)
             || (sample_struct_size != sizeof(freehand_resource_sample_t))
             || (report_struct_size != sizeof(freehand_resource_report_t))) {
+        freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_RESOURCE_GUARD, 1u, (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT, 0u, 0u, 0u);
         return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
     }
-    return (uint32_t)freehand_evaluate_resource_guard(sample, report_out);
+    rc = (uint32_t)freehand_evaluate_resource_guard(sample, report_out);
+    if ((rc != 0u) || (report_out->verdict != 0u)) {
+        freehand_c99_trace_record(
+            (uint32_t)FREEHAND_SUBSYS_RESOURCE_GUARD, 1u, rc, 1u,
+            report_out->verdict, sample->ram_used_bytes
+        );
+    }
+    return rc;
 }
 
 void freehand_abi_reset_resource_guard(void)
@@ -685,18 +714,27 @@ uint32_t freehand_abi_flash_plan_waves(
     size_t report_struct_size
 )
 {
+    uint32_t rc = 0u;
+
     if ((request_struct_size != sizeof(freehand_flash_io_request_t))
             || (config_struct_size != sizeof(freehand_flash_io_config_t))
             || (extent_struct_size != sizeof(freehand_flash_io_extent_t))
             || (status_struct_size != sizeof(freehand_flash_io_status_t))
             || (report_struct_size != sizeof(freehand_flash_io_report_t))) {
+        freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_FLASH_IO, 1u, (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT, request_count, 0u, 0u);
         return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
     }
-    return (uint32_t)freehand_flash_plan_waves(
+    rc = (uint32_t)freehand_flash_plan_waves(
         requests, request_count, file_size_u64, config,
         order_out, order_capacity, extents_out, extents_capacity,
         statuses_out, statuses_capacity, report_out
     );
+    freehand_c99_trace_record(
+        (uint32_t)FREEHAND_SUBSYS_FLASH_IO, 1u, rc, request_count,
+        (report_out != NULL) ? report_out->rejected_requests : 0u,
+        (report_out != NULL) ? report_out->total_extent_bytes : 0u
+    );
+    return rc;
 }
 
 uint32_t freehand_abi_flash_health_status(
@@ -715,4 +753,46 @@ uint32_t freehand_abi_flash_health_status(
     *page_bytes_out = (uint32_t)FREEHAND_FLASH_PAGE_BYTES;
     *bss_canaries_ok_out = freehand_flash_io_canaries_healthy() ? 1u : 0u;
     return (uint32_t)FREEHAND_STATUS_OK;
+}
+
+uint32_t freehand_abi_trace_drain(
+    uint32_t after_seq_id,
+    freehand_c99_trace_event_t *events_out,
+    uint32_t max_events,
+    size_t event_struct_size,
+    uint32_t *event_count_out,
+    freehand_c99_trace_summary_t *summary_out,
+    size_t summary_struct_size
+)
+{
+    if ((event_struct_size != sizeof(freehand_c99_trace_event_t))
+            || (summary_struct_size != sizeof(freehand_c99_trace_summary_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_c99_trace_drain(
+        after_seq_id, events_out, max_events, event_count_out, summary_out
+    );
+}
+
+uint32_t freehand_abi_trace_snapshot_profiles(
+    freehand_c99_subsys_profile_t *profiles_out,
+    uint32_t profiles_capacity,
+    size_t profile_struct_size,
+    uint32_t *profile_count_out,
+    freehand_c99_trace_summary_t *summary_out,
+    size_t summary_struct_size
+)
+{
+    if ((profile_struct_size != sizeof(freehand_c99_subsys_profile_t))
+            || (summary_struct_size != sizeof(freehand_c99_trace_summary_t))) {
+        return (uint32_t)FREEHAND_STATUS_INVALID_ARGUMENT;
+    }
+    return (uint32_t)freehand_c99_trace_snapshot_profiles(
+        profiles_out, profiles_capacity, profile_count_out, summary_out
+    );
+}
+
+void freehand_abi_trace_reset(void)
+{
+    freehand_c99_trace_reset();
 }

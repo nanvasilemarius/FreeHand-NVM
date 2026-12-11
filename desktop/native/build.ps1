@@ -53,6 +53,7 @@ $CoreSources = @(
     (Join-Path $NativeDir "core\freehand_resource_guard.c"),
     (Join-Path $NativeDir "core\freehand_token_estimator.c"),
     (Join-Path $NativeDir "core\freehand_flash_io.c"),
+    (Join-Path $NativeDir "core\freehand_c99_trace.c"),
     (Join-Path $NativeDir "core\freehand_native_abi.c")
 )
 $SharedSources = $CoreSources + @(

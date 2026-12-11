@@ -975,6 +975,47 @@ static bool freehand_test_flash_io_waves_wrr_and_fault_isolation(void)
     return freehand_flash_io_canaries_healthy();
 }
 
+static bool freehand_test_c99_trace_profiler_and_fault_capture(void)
+{
+    freehand_c99_trace_event_t events[16];
+    freehand_c99_subsys_profile_t profiles[16];
+    freehand_c99_trace_summary_t summary;
+    uint32_t ev_count = 0u;
+    uint32_t prof_count = 0u;
+
+    if (freehand_abi_version() < 8u) {
+        return false;
+    }
+    freehand_abi_trace_reset();
+    freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_FLASH_IO, 1u, 0u, 8u, 2u, 4096u);
+    freehand_c99_trace_record((uint32_t)FREEHAND_SUBSYS_VCTX_PAGER, 1u, 2u, 4u, 0u, 1024u);
+    (void)freehand_zero_memory(&summary, sizeof(summary), sizeof(summary));
+    if (freehand_abi_trace_drain(
+            0u, events, 16u, sizeof(events[0]), &ev_count, &summary, sizeof(summary))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((ev_count != 2u) || (summary.latest_seq_id != 2u) || (summary.total_faults != 1u)
+            || (summary.total_calls != 2u) || (summary.total_bytes != 5120u)
+            || (summary.bss_canaries_ok != 1u)
+            || (events[0].subsystem_id != (uint32_t)FREEHAND_SUBSYS_FLASH_IO)
+            || (events[1].subsystem_id != (uint32_t)FREEHAND_SUBSYS_VCTX_PAGER)
+            || (events[1].status_code != 2u)) {
+        return false;
+    }
+    if (freehand_abi_trace_snapshot_profiles(
+            profiles, 16u, sizeof(profiles[0]), &prof_count, &summary, sizeof(summary))
+            != (uint32_t)FREEHAND_STATUS_OK) {
+        return false;
+    }
+    if ((prof_count != ((uint32_t)FREEHAND_SUBSYS_COUNT - 1u))
+            || (profiles[(uint32_t)FREEHAND_SUBSYS_FLASH_IO - 1u].call_count != 1u)
+            || (profiles[(uint32_t)FREEHAND_SUBSYS_VCTX_PAGER - 1u].error_count != 1u)) {
+        return false;
+    }
+    return freehand_c99_trace_canaries_healthy();
+}
+
 #if defined(_WIN32)
 static bool freehand_test_windows_pal_backend(void)
 {
@@ -1124,6 +1165,12 @@ int main(void)
         return 1;
     }
     freehand_write_test_line("PASS: freehand_test_flash_io_waves_wrr_and_fault_isolation");
+
+    if (!freehand_test_c99_trace_profiler_and_fault_capture()) {
+        freehand_write_test_line("FAIL: freehand_test_c99_trace_profiler_and_fault_capture");
+        return 1;
+    }
+    freehand_write_test_line("PASS: freehand_test_c99_trace_profiler_and_fault_capture");
 
 #if defined(_WIN32)
     if (!freehand_test_windows_pal_backend()) {

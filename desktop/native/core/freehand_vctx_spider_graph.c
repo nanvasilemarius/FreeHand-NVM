@@ -71,14 +71,13 @@ static uint16_t freehand_vctx_compute_edge_weight(
     uint16_t temperature_q15,
     uint16_t symbol_weight_q15
 ) {
-    /* Symbol Bloom Dice overlap in Q15. */
-    uint16_t symbol_q15 = freehand_vctx_bloom_overlap_q15(
-        source_page->symbol_bloom_u64, target_page->symbol_bloom_u64
-    );
-    /* Keyword Bloom Dice overlap in Q15. */
-    uint16_t keyword_q15 = freehand_vctx_bloom_overlap_q15(
-        source_page->keyword_bloom_u64, target_page->keyword_bloom_u64
-    );
+    /* Zero-intersection short-circuit skips popcount + 64-bit Q15 division on disjoint pairs. */
+    uint16_t symbol_q15 = ((source_page->symbol_bloom_u64 & target_page->symbol_bloom_u64) != 0u)
+        ? freehand_vctx_bloom_overlap_q15(source_page->symbol_bloom_u64, target_page->symbol_bloom_u64)
+        : 0u;
+    uint16_t keyword_q15 = ((source_page->keyword_bloom_u64 & target_page->keyword_bloom_u64) != 0u)
+        ? freehand_vctx_bloom_overlap_q15(source_page->keyword_bloom_u64, target_page->keyword_bloom_u64)
+        : 0u;
     /* Combined semantic overlap in Q15. */
     uint16_t semantic_q15 = 0u;
     /* Small causal proximity bonus when semantically related or immediately adjacent. */

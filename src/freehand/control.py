@@ -1214,7 +1214,12 @@ class Controller:
             except OSError:
                 ssd_entries, ssd_gen = [], 0
         ssd_summary = _ssd_bridge.summarize_bridge_state(self.dir / ".state", ssd_entries, ssd_gen)
-        from freehand.runtime import flash_io as _flash_io, vctx_presets as _vctx_presets, vctx_spider as _vctx_spider
+        from freehand.runtime import (
+            c99_profiler as _c99_profiler,
+            flash_io as _flash_io,
+            vctx_presets as _vctx_presets,
+            vctx_spider as _vctx_spider,
+        )
         spider_preset = _vctx_presets.normalize_spider_preset(self.agent.cfg.get("spider_preset"))
         vctx_preset_info = _vctx_presets.resolve_spider_preset(
             model_name,
@@ -1283,6 +1288,7 @@ class Controller:
             "core_engine": _native_core.engine_name(),
             "core_abi_version": _native_core.native_abi_version(),
             "flash_io": _flash_io.flash_io_status_snapshot(),
+            "c99_profiler": _c99_profiler.profiler_snapshot(self.dir),
             "offline_stack_bytes": offline_stack_bytes,
             "ssd_bridge": ssd_summary,
             "vctx": vctx_summary,
@@ -1653,6 +1659,8 @@ class Controller:
         for page in plan["pages"]:
             pos = int(page["page_id"]) - 1
             page["preview"] = previews[pos] if 0 <= pos < len(previews) else ""
+        from freehand.runtime import c99_profiler as _c99_profiler
+        plan["c99_profiler"] = _c99_profiler.profiler_snapshot(self.dir)
         return plan
 
     def verify_vctx_integrity(self) -> dict[str, Any]:

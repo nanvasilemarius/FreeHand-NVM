@@ -86,6 +86,12 @@ ARCHIVED_STUB_MARKERS = (
 
 _TELEMETRY_LOCK = threading.Lock()
 _LAST_TELEMETRY: dict[str, Any] = {}
+_WRITE_STATS: dict[str, Any] = {
+    "append_batches": 0,
+    "append_payloads": 0,
+    "append_bytes_written": 0,
+    "last_append_ms": 0.0,
+}
 
 
 def is_archived_stub_text(text: str) -> bool:
@@ -346,13 +352,15 @@ def _record_telemetry(snapshot: dict[str, Any]) -> None:
 
 
 def flash_io_status_snapshot() -> dict[str, Any]:
-    """Return C99 ABI v7 Flash-IO health merged with the latest executed batch telemetry."""
+    """Return C99 ABI v7+ Flash-IO health merged with latest read & batched write telemetry."""
     health = _native_core.flash_health_status_native()
     with _TELEMETRY_LOCK:
         last = dict(_LAST_TELEMETRY)
+        writes = dict(_WRITE_STATS)
     return {
         **health,
         "last_batch": last,
+        "write_stats": writes,
     }
 
 
@@ -536,9 +544,11 @@ def execute_batched_appends(
     for raw in payloads:
         if len(raw) == 0 or len(raw) > FLASH_MAX_PAYLOAD_BYTES:
             raise ValueError(f"Payload length {len(raw)} out of bounds (1..{FLASH_MAX_PAYLOAD_BYTES})")
+    t0 = time.perf_counter()
     path = Path(dat_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     results: list[tuple[int, int, int]] = []
+    total_written = 0
     with path.open("ab") as handle:
         # Use fstat size as authoritative append base across Windows and POSIX O_APPEND semantics.
         cursor = int(os.fstat(handle.fileno()).st_size)
@@ -547,10 +557,17 @@ def execute_batched_appends(
             handle.write(raw)
             results.append((cursor, len(raw), crc64))
             cursor += len(raw)
+            total_written += len(raw)
         handle.flush()
         if sync_dat:
             try:
                 os.fsync(handle.fileno())
             except OSError:
                 pass
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    with _TELEMETRY_LOCK:
+        _WRITE_STATS["append_batches"] = int(_WRITE_STATS["append_batches"]) + 1
+        _WRITE_STATS["append_payloads"] = int(_WRITE_STATS["append_payloads"]) + len(payloads)
+        _WRITE_STATS["append_bytes_written"] = int(_WRITE_STATS["append_bytes_written"]) + total_written
+        _WRITE_STATS["last_append_ms"] = elapsed_ms
     return results

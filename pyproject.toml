@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # all called freehand.
 name = "freehand-ai"
 dynamic = ["version"]
-description = "Experimental modified fork of Microsoft Freehand (FreeHand-NVM, v0.1.6 by Nan Vasile-Marius) adding a MISRA ISO C99 core (ABI v7), 3-Layer Virtual Context MMU + Q15 Spider Bridge, hardware-agnostic Flash-IO L3 wave engine, desktop shell, and 16-locale UI. Upstream paper benchmarks are not re-evaluated on this fork."
+description = "Experimental modified fork of Microsoft Freehand (FreeHand-NVM, v0.1.6 by Nan Vasile-Marius) adding a MISRA ISO C99 core (ABI v8) with zero-alloc profiler/trace ring buffer, 3-Layer Virtual Context MMU + Q15 Spider Bridge, hardware-agnostic Flash-IO L3 wave engine, desktop shell, and 16-locale UI. Upstream paper benchmarks are not re-evaluated on this fork."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

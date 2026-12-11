@@ -249,7 +249,22 @@ static void freehand_flash_sort_wave_by_offset(
 )
 {
     uint32_t pos = 0u;
+    bool already_sorted = true;
 
+    /* Fast-path O(N) scan: append-only .dat waves are usually already offset-monotonic. */
+    for (pos = wave_start + 1u; pos < wave_end; pos += 1u) {
+        uint32_t prev_idx = order_out[pos - 1u];
+        uint32_t cur_idx = order_out[pos];
+        uint64_t prev_off = requests[prev_idx].file_offset_u64;
+        uint64_t cur_off = requests[cur_idx].file_offset_u64;
+        if ((prev_off > cur_off) || ((prev_off == cur_off) && (prev_idx > cur_idx))) {
+            already_sorted = false;
+            break;
+        }
+    }
+    if (already_sorted) {
+        return;
+    }
     /* Insertion sort keeps wave_depth <= 256 deterministic without qsort or recursion. */
     for (pos = wave_start + 1u; pos < wave_end; pos += 1u) {
         uint32_t key_idx = order_out[pos];

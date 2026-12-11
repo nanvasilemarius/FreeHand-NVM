@@ -53,6 +53,7 @@ EXPECTED_ABI_V4_VERSION = 4
 EXPECTED_ABI_V5_VERSION = 5
 EXPECTED_ABI_V6_VERSION = 6
 EXPECTED_ABI_V7_VERSION = 7
+EXPECTED_ABI_V8_VERSION = 8
 # Maximum virtual pages supported by the C99 3-Layer Virtual Context MMU (ABI v3).
 MAXIMUM_VCTX_PAGES = 4096
 # Header and record byte sizes for the deterministic FHVC v1 virtual index format.
@@ -362,6 +363,43 @@ class _AbiFlashIoReport(ctypes.Structure):
         ("total_extent_bytes", ctypes.c_uint64),
         ("qos_feature_word", ctypes.c_uint32),
         ("reserved_pad", ctypes.c_uint32),
+    ]
+
+
+class _AbiTraceEvent(ctypes.Structure):
+    _fields_ = [
+        ("seq_id", ctypes.c_uint32),
+        ("subsystem_id", ctypes.c_uint32),
+        ("op_id", ctypes.c_uint32),
+        ("status_code", ctypes.c_uint32),
+        ("items_processed", ctypes.c_uint32),
+        ("detail_u32", ctypes.c_uint32),
+        ("bytes_processed_u64", ctypes.c_uint64),
+    ]
+
+
+class _AbiSubsysProfile(ctypes.Structure):
+    _fields_ = [
+        ("subsystem_id", ctypes.c_uint32),
+        ("last_op_id", ctypes.c_uint32),
+        ("last_status_code", ctypes.c_uint32),
+        ("error_count", ctypes.c_uint32),
+        ("call_count", ctypes.c_uint64),
+        ("items_total", ctypes.c_uint64),
+        ("bytes_total", ctypes.c_uint64),
+    ]
+
+
+class _AbiTraceSummary(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("ring_capacity", ctypes.c_uint32),
+        ("latest_seq_id", ctypes.c_uint32),
+        ("total_faults", ctypes.c_uint32),
+        ("dropped_events", ctypes.c_uint32),
+        ("bss_canaries_ok", ctypes.c_uint32),
+        ("total_calls", ctypes.c_uint64),
+        ("total_bytes", ctypes.c_uint64),
     ]
 
 
@@ -675,9 +713,36 @@ def _configure_signatures(library: ctypes.CDLL) -> None:
         ]
         library.freehand_abi_flash_health_status.restype = ctypes.c_uint32
 
+    if hasattr(library, "freehand_abi_trace_drain"):
+        library.freehand_abi_trace_drain.argtypes = [
+            ctypes.c_uint32,
+            ctypes.POINTER(_AbiTraceEvent),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_AbiTraceSummary),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_trace_drain.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_trace_snapshot_profiles"):
+        library.freehand_abi_trace_snapshot_profiles.argtypes = [
+            ctypes.POINTER(_AbiSubsysProfile),
+            ctypes.c_uint32,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_AbiTraceSummary),
+            ctypes.c_size_t,
+        ]
+        library.freehand_abi_trace_snapshot_profiles.restype = ctypes.c_uint32
+
+    if hasattr(library, "freehand_abi_trace_reset"):
+        library.freehand_abi_trace_reset.argtypes = []
+        library.freehand_abi_trace_reset.restype = None
+
 
 def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
-    """Attempt to load freehand_core shared library and verify ABI v1..v7 compatibility."""
+    """Attempt to load freehand_core shared library and verify ABI v1..v8 compatibility."""
     for candidate_path in _candidate_library_paths():
         if not candidate_path.is_file():
             continue
@@ -685,7 +750,7 @@ def _load_native_library() -> tuple[ctypes.CDLL | None, str, int]:
             loaded_library = ctypes.CDLL(str(candidate_path))
             _configure_signatures(loaded_library)
             abi_ver = int(loaded_library.freehand_abi_version())
-            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V7_VERSION:
+            if MINIMUM_ABI_VERSION <= abi_ver <= EXPECTED_ABI_V8_VERSION:
                 return loaded_library, str(candidate_path), abi_ver
         except (OSError, AttributeError, ValueError):
             continue
@@ -1873,3 +1938,87 @@ def flash_health_status_native() -> dict[str, Any]:
         "bss_canaries_ok": bool(canaries.value),
         "hardware_mode": "hardware-agnostic-l3",
     }
+
+
+def trace_drain_native(after_seq_id: int = 0, max_events: int = 256) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    """Drain C99 ABI v8 low-level fault/trace ring-buffer events since after_seq_id."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 8:
+        return None
+    cap = max(1, min(int(max_events), 256))
+    ev_arr = (_AbiTraceEvent * cap)()
+    ev_cnt = ctypes.c_uint32(0)
+    summary = _AbiTraceSummary(struct_size=ctypes.sizeof(_AbiTraceSummary))
+    status = _NATIVE_LIBRARY.freehand_abi_trace_drain(
+        max(0, int(after_seq_id)) & 0xFFFFFFFF,
+        ev_arr, cap, ctypes.sizeof(_AbiTraceEvent),
+        ctypes.byref(ev_cnt), ctypes.byref(summary), ctypes.sizeof(summary),
+    )
+    if status != 0:
+        return None
+    events = [
+        {
+            "seq_id": int(ev_arr[i].seq_id),
+            "subsystem_id": int(ev_arr[i].subsystem_id),
+            "op_id": int(ev_arr[i].op_id),
+            "status_code": int(ev_arr[i].status_code),
+            "items_processed": int(ev_arr[i].items_processed),
+            "detail_u32": int(ev_arr[i].detail_u32),
+            "bytes_processed_u64": int(ev_arr[i].bytes_processed_u64),
+        }
+        for i in range(int(ev_cnt.value))
+    ]
+    return events, {
+        "ring_capacity": int(summary.ring_capacity),
+        "latest_seq_id": int(summary.latest_seq_id),
+        "total_faults": int(summary.total_faults),
+        "dropped_events": int(summary.dropped_events),
+        "bss_canaries_ok": bool(summary.bss_canaries_ok),
+        "total_calls": int(summary.total_calls),
+        "total_bytes": int(summary.total_bytes),
+        "engine": "c99-native",
+        "abi_version": _NATIVE_ABI_VERSION,
+    }
+
+
+def trace_snapshot_profiles_native() -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    """Read C99 ABI v8 per-subsystem profiler counters and BSS canary health."""
+    if _NATIVE_LIBRARY is None or _NATIVE_ABI_VERSION < 8:
+        return None
+    prof_arr = (_AbiSubsysProfile * 16)()
+    prof_cnt = ctypes.c_uint32(0)
+    summary = _AbiTraceSummary(struct_size=ctypes.sizeof(_AbiTraceSummary))
+    status = _NATIVE_LIBRARY.freehand_abi_trace_snapshot_profiles(
+        prof_arr, 16, ctypes.sizeof(_AbiSubsysProfile),
+        ctypes.byref(prof_cnt), ctypes.byref(summary), ctypes.sizeof(summary),
+    )
+    if status != 0:
+        return None
+    profiles = [
+        {
+            "subsystem_id": int(prof_arr[i].subsystem_id),
+            "last_op_id": int(prof_arr[i].last_op_id),
+            "last_status_code": int(prof_arr[i].last_status_code),
+            "error_count": int(prof_arr[i].error_count),
+            "call_count": int(prof_arr[i].call_count),
+            "items_total": int(prof_arr[i].items_total),
+            "bytes_total": int(prof_arr[i].bytes_total),
+        }
+        for i in range(int(prof_cnt.value))
+    ]
+    return profiles, {
+        "ring_capacity": int(summary.ring_capacity),
+        "latest_seq_id": int(summary.latest_seq_id),
+        "total_faults": int(summary.total_faults),
+        "dropped_events": int(summary.dropped_events),
+        "bss_canaries_ok": bool(summary.bss_canaries_ok),
+        "total_calls": int(summary.total_calls),
+        "total_bytes": int(summary.total_bytes),
+        "engine": "c99-native",
+        "abi_version": _NATIVE_ABI_VERSION,
+    }
+
+
+def trace_reset_native() -> None:
+    """Reset C99 ABI v8 trace ring buffer and profiler counters."""
+    if _NATIVE_LIBRARY is not None and _NATIVE_ABI_VERSION >= 8:
+        _NATIVE_LIBRARY.freehand_abi_trace_reset()

@@ -23,6 +23,7 @@
 #ifndef FREEHAND_NATIVE_ABI_H
 #define FREEHAND_NATIVE_ABI_H
 
+#include "freehand_c99_trace.h"
 #include "freehand_cache_stack.h"
 #include "freehand_checked_math.h"
 #include "freehand_context_budget.h"
@@ -57,7 +58,7 @@
 #endif
 
 enum freehand_abi_constants {
-    FREEHAND_NATIVE_ABI_VERSION = 7u
+    FREEHAND_NATIVE_ABI_VERSION = 8u
 };
 
 typedef struct freehand_abi_context_input {
@@ -416,5 +417,26 @@ FREEHAND_ABI_EXPORT uint32_t freehand_abi_flash_health_status(
     uint32_t *page_bytes_out,
     uint32_t *bss_canaries_ok_out
 );
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_trace_drain(
+    uint32_t after_seq_id,
+    freehand_c99_trace_event_t *events_out,
+    uint32_t max_events,
+    size_t event_struct_size,
+    uint32_t *event_count_out,
+    freehand_c99_trace_summary_t *summary_out,
+    size_t summary_struct_size
+);
+
+FREEHAND_ABI_EXPORT uint32_t freehand_abi_trace_snapshot_profiles(
+    freehand_c99_subsys_profile_t *profiles_out,
+    uint32_t profiles_capacity,
+    size_t profile_struct_size,
+    uint32_t *profile_count_out,
+    freehand_c99_trace_summary_t *summary_out,
+    size_t summary_struct_size
+);
+
+FREEHAND_ABI_EXPORT void freehand_abi_trace_reset(void);
 
 #endif /* FREEHAND_NATIVE_ABI_H */

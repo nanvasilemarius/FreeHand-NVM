@@ -58,16 +58,13 @@ static uint64_t freehand_ssd_read_u64_le(const uint8_t *source)
 
 static uint32_t freehand_ssd_popcount_u64(uint64_t bitmask)
 {
-    /* Number of set bits counted. */
-    uint32_t bit_count = 0u;
-    /* Working copy cleared one bit per iteration. */
-    uint64_t working = bitmask;
+    /* Branchless O(1) SWAR 64-bit parallel popcount (zero loops, identical bit counts). */
+    uint64_t x = bitmask;
 
-    while (working != 0u) {
-        working &= (working - 1u);
-        bit_count++;
-    }
-    return bit_count;
+    x = x - ((x >> 1u) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2u) & 0x3333333333333333ULL);
+    x = (x + (x >> 4u)) & 0x0F0F0F0F0F0F0F0FULL;
+    return (uint32_t)((x * 0x0101010101010101ULL) >> 56u);
 }
 
 uint64_t freehand_compute_payload_crc64(const uint8_t *payload_bytes, size_t payload_length)

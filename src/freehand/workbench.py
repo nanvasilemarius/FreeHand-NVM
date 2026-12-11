@@ -430,6 +430,7 @@ class Workbench:
         if action == "context-preview":
             from freehand.runtime import (
                 agent as _agent_mod,
+                c99_profiler as _c99_profiler,
                 flash_io as _flash_io,
                 native_core as _native_core,
                 vctx_presets as _vctx_presets,
@@ -517,6 +518,7 @@ class Workbench:
                     "core_engine": _native_core.engine_name(),
                     "core_abi_version": _native_core.native_abi_version(),
                     "flash_io": _flash_io.flash_io_status_snapshot(),
+                    "c99_profiler": _c99_profiler.profiler_snapshot(),
                     "offline_stack_bytes": 0,
                     "ssd_bridge": {"block_count": 0, "index_bytes": 0, "data_bytes": 0,
                                    "staged_count": 0, "archived_count": 0, "blocks": []},
