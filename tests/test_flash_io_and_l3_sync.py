@@ -472,3 +472,66 @@ def test_workbench_persists_32k_budget_and_auto_calibrates(tmp_path, monkeypatch
     # Resource config warn >= crit safeguard on backend too.
     res_rg = wb.post("resource-config", {"resource_warn_pct": 95.0, "resource_critical_pct": 90.0})
     assert res_rg["updated"]["resource_warn_pct"] < res_rg["updated"]["resource_critical_pct"]
+
+
+def test_context_panel_i18n_completeness_and_manual_tooltips():
+    """Verify all 15 non-English locales translate Context panel keys, guides, and manual button tooltips."""
+    import shutil
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+    wb_js = (repo_root / "src" / "freehand" / "web" / "workbench.js").read_text(encoding="utf-8")
+    assert "maskBtn.title =" in wb_js
+    assert "pruneBtn.title =" in wb_js
+    assert "handoffBtn.title =" in wb_js
+    assert "Manual context actions guide" in wb_js
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    check_js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync('src/freehand/web/i18n.js', 'utf8');
+const ctx = {
+  window: {},
+  document: { documentElement: {}, body: {}, querySelectorAll: () => [], createTreeWalker: () => ({ nextNode: () => false }) },
+  MutationObserver: class { observe() {} },
+  NodeFilter: { SHOW_TEXT: 4 },
+  requestAnimationFrame: () => {},
+};
+vm.runInNewContext(code, ctx);
+const locales = ['zh','de','fr','es','it','pt','nl','pl','ro','el','sv','ja','id','hi','ar'];
+const keys = [
+  'Mask older observations', 'Prune bulky tool outputs', 'Copy handoff brief',
+  'Manual context actions', 'Manual context actions guide', 'Apply to', 'New conversations',
+  'This conversation and new ones', 'Tool outputs', 'SSD Block Grid → Pre-Buffer Bridge → GPU',
+  'Cutoff: Preset', 'Hops: Preset', 'Symbol: Preset',
+  'How it works', 'Range & Recommended', 'Influences', 'What to expect',
+  'Auto-Calibration & Safeguards', 'Auto-Calibrate with Safeguards',
+  'Replaces raw tool outputs older than the 6 newest turns (>400 chars) with compact 1-line pointers. Full logs remain saved in log/outputs/. Best run when cache is COLD.',
+  'Truncates oversized historical tool outputs above 4,000 characters while keeping the 4 newest turns intact. Reduces L1 prompt pressure without deleting recent context.',
+  'Generates and copies a structured Markdown checkpoint (goal, modified files, focus, next steps) to paste into a fresh conversation with $0 KV cache impact.',
+  'Samples host RAM, GPU VRAM, and OS Commit every ~1s in C99 with dual 128-bit BSS canaries. Stops runaway turns only after sustained critical ticks.',
+  'Controls Turn-1 prompt size, active working-window cap, prefix cache TTL, and L2 Spider reliability filtering.',
+  'Stages Block #1, pinned tiles, keyword matches, and recent blocks into GPU L1 while archiving unselected blocks verbatim on SSD (FHBI v1 + CRC64).',
+  'Computes Q15 fixed-point Dual-Bloom causal reliability paths in C99, pruning weak hallucination edges below cutoff before staging top branches into L1.',
+  'Three opt-in tools: Mask replaces old >400-char outputs (keeps last 6 turns); Prune trims >4,000-char outputs (keeps last 4 turns); Handoff copies a Markdown checkpoint.',
+  'Summarizes older turns when active tokens reach Start at (respecting Effective cap), archiving the full original transcript untouched.',
+  'Headroom is 0 tokens — replies can hit Max tokens before compaction fires. Set Headroom >= 1,024 (recommended: {REC} tok).',
+];
+const missing = [];
+for (const lc of locales) {
+  ctx.window.freehandLanguage(lc);
+  for (const k of keys) {
+    const out = ctx.window.freehandTranslate(k);
+    if (!out || out === k) missing.push(`${lc}: ${k}`);
+  }
+}
+if (missing.length) {
+  console.error(missing.join('\n'));
+  process.exit(1);
+}
+"""
+    proc = subprocess.run([node_bin, "-e", check_js], cwd=str(repo_root), capture_output=True, text=True)
+    assert proc.returncode == 0, f"Missing i18n keys:\n{proc.stderr}"

@@ -1670,11 +1670,13 @@
             stat(tr("Free headroom", "可用余量"), win ? `${(bd.free_tokens || 0).toLocaleString()}` : "—"),
           );
           const focusInput = textBox("", "text", tr("Optional handoff focus (e.g. active bug, files)", "可选交接重点（如当前问题、文件）"));
+          focusInput.title = tr("Optional focus keywords included in the copied handoff brief (does not modify the conversation).",
+            "可选重点关键词，将附带在复制的交接摘要中（不会修改当前会话）。");
           const cacheWarning = isHot && bd.recommendation === "wait_cache_hot"
             ? tr(` Warning: prefix cache is HOT (~$${(bd.prune_bust_cost_usd || 0).toFixed(3)} re-write; wait for cold resume or >${bd.prune_breakeven_turns} turns).`,
               ` 注意：前缀缓存处于热态（重写约 $${(bd.prune_bust_cost_usd || 0).toFixed(3)}，建议等缓存过期或剩余超过 ${bd.prune_breakeven_turns} 轮再裁剪）。`)
             : "";
-          const maskBtn = button(tr("Mask older observations", "遮蔽历史输出"), async () => {
+          const maskBtn = button(tr("Mask older observations", "遮蔽历史输出"), guard(async () => {
             if (!await danger(tr("Mask older tool observations?", "遮蔽历史工具输出？"),
               tr("Replaces raw tool outputs older than the 6 newest turns with compact 1-line pointers (full logs remain in log/outputs/).",
                 "将最近 6 条之前的原始工具输出替换为单行摘要（完整日志保留在 log/outputs/）。") + cacheWarning,
@@ -1686,8 +1688,10 @@
               : tr("No older verbose observations to mask.", "没有可遮蔽的历史冗长输出。"));
             window.freehandContextPopover?.refresh(true);
             renderBreakdown();
-          }, "quiet-btn");
-          const pruneBtn = button(tr("Prune bulky tool outputs", "裁剪冗长工具输出"), async () => {
+          }), "quiet-btn");
+          maskBtn.title = tr("Replaces raw tool outputs older than the 6 newest turns (>400 chars) with compact 1-line pointers. Full logs remain saved in log/outputs/. Best run when cache is COLD.",
+            "将最近 6 轮之前且超过 400 字符的原始工具输出替换为单行指针，完整日志仍保存在 log/outputs/ 中。建议在缓存处于 COLD 时执行。");
+          const pruneBtn = button(tr("Prune bulky tool outputs", "裁剪冗长工具输出"), guard(async () => {
             if (!await danger(tr("Prune bulky tool outputs?", "裁剪冗长工具输出？"),
               tr("Trims historical tool outputs over 4,000 characters while keeping the 4 newest turns untouched.",
                 "将裁剪超过 4,000 字符的历史工具输出，最近 4 条保持原样。") + cacheWarning, tr("Prune", "裁剪"))) return;
@@ -1698,12 +1702,16 @@
               : tr("No bulky historical tool outputs found.", "没有需要裁剪的冗长历史输出。"));
             window.freehandContextPopover?.refresh(true);
             renderBreakdown();
-          }, "quiet-btn");
-          const handoffBtn = button(tr("Copy handoff brief", "复制交接摘要"), async () => {
+          }), "quiet-btn");
+          pruneBtn.title = tr("Truncates oversized historical tool outputs above 4,000 characters while keeping the 4 newest turns intact. Reduces L1 prompt pressure without deleting recent context.",
+            "截断超过 4,000 字符的历史冗长工具输出，同时完整保留最近 4 轮内容，降低 L1 提示词压力。");
+          const handoffBtn = button(tr("Copy handoff brief", "复制交接摘要"), guard(async () => {
             const res = await post("context-handoff", { session: sid, focus: focusInput.value });
             await copy(res.markdown || "");
             toast(tr("Handoff brief copied to clipboard", "交接摘要已复制到剪贴板"));
-          }, "quiet-btn");
+          }), "quiet-btn");
+          handoffBtn.title = tr("Generates and copies a structured Markdown checkpoint (goal, modified files, focus, next steps) to paste into a fresh conversation with $0 KV cache impact.",
+            "生成并复制结构化 Markdown 交接摘要（目标、修改文件、重点与下一步），便于粘贴到新会话继续工作，不影响当前缓存。");
           const refreshBtn = button(tr("Refresh", "刷新"), () => renderBreakdown(), "quiet-btn");
           // Interactive SSD Block Grid -> Pre-Buffer Bridge -> GPU widget.
           const bridgeHost = el("div", "ssd-bridge-card");
@@ -2048,6 +2056,17 @@
                 "查看前缀缓存收益、遮蔽/裁剪冗长日志或导出交接摘要——仅在你手动点击时执行。"),
               focusInput),
             actions("", maskBtn, pruneBtn, handoffBtn),
+            settingGuide(
+              tr("Manual context actions guide", "手动上下文操作说明"),
+              tr("Three opt-in tools: Mask replaces old >400-char outputs (keeps last 6 turns); Prune trims >4,000-char outputs (keeps last 4 turns); Handoff copies a Markdown checkpoint.",
+                "三项手动工具：遮蔽将 6 轮前 >400 字符输出替换为指针；裁剪将 4 轮前 >4,000 字符输出截断；交接复制 Markdown 摘要。"),
+              tr("Mask: >400 chars, keeps 6 turns · Prune: >4,000 chars, keeps 4 turns · Recommended: run Mask/Prune when cache is COLD, or copy Handoff anytime.",
+                "遮蔽：>400 字符，保留 6 轮 · 裁剪：>4,000 字符，保留 4 轮 · 推荐：在缓存 COLD 时执行遮蔽/裁剪，随时可复制交接摘要。"),
+              tr("Active session transcript tokens, prefix cache HOT/COLD state, and L1 free headroom (raw logs remain archived on disk).",
+                "当前会话上下文 token 数、前缀缓存热/冷状态与 L1 可用余量（原始日志均保留在磁盘）。"),
+              tr("Frees bulky log tokens immediately without losing recent edits. Running Mask/Prune while HOT re-prefills the prefix once; Handoff never touches the active session.",
+                "立即释放冗长日志占用的 tokens 而不丢失近期改动。HOT 时执行会触发一次前缀重算；交接摘要不会修改当前会话。"),
+            ),
           );
           breakdownSlot.replaceChildren(panel);
           renderVctxSpider();
@@ -2146,20 +2165,21 @@
           const rec = Number(recent.value || 0);
           const recHeadroom = Math.max(1024, Math.min(16384, Math.round(effWin * 0.2)));
           const effStart = thr > 0 ? Math.min(thr, Math.max(1, effWin - resv)) : Math.max(1, effWin - resv);
+          const t = (s) => (window.freehandTranslate ? window.freehandTranslate(s) : s);
           if (enabled && resv === 0) {
-            msgs.push(`Headroom is 0 tokens — replies can hit Max tokens before compaction fires. Set Headroom >= 1,024 (recommended: ${recHeadroom.toLocaleString()} tok).`);
+            msgs.push(t("Headroom is 0 tokens — replies can hit Max tokens before compaction fires. Set Headroom >= 1,024 (recommended: {REC} tok).").replace("{REC}", recHeadroom.toLocaleString()));
           }
           if (enabled && rec === 0) {
-            msgs.push(`Keep recent is 0 tokens — compaction will summarize away even the latest messages. Set Keep recent >= 1,024 (recommended: ${Math.max(1024, Math.min(20000, Math.round(effStart * 0.3))).toLocaleString()} tok).`);
+            msgs.push(t("Keep recent is 0 tokens — compaction will summarize away even the latest messages. Set Keep recent >= 1,024 (recommended: {REC} tok).").replace("{REC}", Math.max(1024, Math.min(20000, Math.round(effStart * 0.3))).toLocaleString()));
           }
           if (enabled && thr > 0 && thr < Math.min(4096, Math.round(effWin * 0.25))) {
-            msgs.push(`Start at (${thr.toLocaleString()} tok) is very low for an effective ${effWin.toLocaleString()}-token window — compaction will fire almost every turn and slow down responses. Leave empty (Auto) or set >= ${Math.round(effWin * 0.7).toLocaleString()}.`);
+            msgs.push(t("Start at ({THR} tok) is very low for an effective {WIN}-token window — compaction will fire almost every turn. Leave empty (Auto) or set >= {MIN}.").replace("{THR}", thr.toLocaleString()).replace("{WIN}", effWin.toLocaleString()).replace("{MIN}", Math.round(effWin * 0.7).toLocaleString()));
           }
           if (enabled && rec > 0 && rec >= effStart) {
-            msgs.push(`Keep recent (${rec.toLocaleString()} tok) is >= Start at (${effStart.toLocaleString()} tok), which causes repeated compaction loops. Set Keep recent <= ${Math.round(effStart * 0.4).toLocaleString()} tokens.`);
+            msgs.push(t("Keep recent ({REC} tok) is >= Start at ({START} tok), which causes repeated compaction loops. Set Keep recent <= {MAX} tokens.").replace("{REC}", rec.toLocaleString()).replace("{START}", effStart.toLocaleString()).replace("{MAX}", Math.round(effStart * 0.4).toLocaleString()));
           }
           if (enabled && resv > 0 && (resv < 1024 || resv >= Math.round(effWin * 0.5))) {
-            msgs.push(`Headroom (${resv.toLocaleString()} tok) is unusual for an effective ${effWin.toLocaleString()}-token window (recommended: ${recHeadroom.toLocaleString()} tok).`);
+            msgs.push(t("Headroom ({RES} tok) is unusual for an effective {WIN}-token window (recommended: {REC} tok).").replace("{RES}", resv.toLocaleString()).replace("{WIN}", effWin.toLocaleString()).replace("{REC}", recHeadroom.toLocaleString()));
           }
           if (msgs.length) {
             warnBanner.textContent = "⚠ " + msgs.join(" ");
