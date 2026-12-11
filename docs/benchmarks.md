@@ -1,5 +1,10 @@
 # Benchmark runs (Harbor)
 
+> **Note (`FreeHand-NVM`):** Published benchmark numbers in [arXiv:2612.02442](https://arxiv.org/abs/2612.02442) and
+> `README.md` are **historical upstream `microsoft/FreeHand` baselines** and have **not** been re-run on the modified
+> `FreeHand-NVM` build. Any behavioral, performance, or cost claims for `FreeHand-NVM` require fresh end-to-end Harbor
+> runs against the current commit.
+
 The runtime in `src/freehand/runtime/` is standard-library Python that runs on 3.9, so it can be copied into a task
 container as it is. `freehand.integrations.harbor:FreehandAgent` is the Harbor adapter.
 

@@ -29,11 +29,14 @@
 **An agent harness that leaves the decisions to the model — extended with a compiled MISRA ISO C99 native core (ABI v7), Windows/Linux/macOS desktop shell, 3-Layer Virtual Context MMU + Q15 Spider Bridge, MFlashKV-inspired hardware-agnostic L3 Flash-IO wave engine, Resource & Stream Loop Guards, and Post-Quantum TLS hardening (v0.1.6, modified version by Nan Vasile-Marius).**
 
 Freehand gives a frontier model a runtime description of about 200 words, one `bash` tool, and control over its own
-context. Against Codex, Claude Code, Gemini CLI, OpenCode, Pi and DeepSeek Harness, on five benchmarks with three model
-families, it scored highest and cost least in every setting we ran, and it was fastest on average.
+context. In the **upstream** Microsoft Research evaluation ([`microsoft/FreeHand`](https://github.com/microsoft/FreeHand),
+[arXiv:2612.02442](https://arxiv.org/abs/2612.02442)), the unmodified harness was evaluated across five benchmarks with
+three model families ([Upstream Baseline Results](#results-upstream-baseline-only--not-re-benchmarked-on-freehand-nvm)).
+**Those upstream numbers have NOT been re-benchmarked on this modified `FreeHand-NVM` fork** — see the engineering
+validity notice below.
 
 **Use it with a frontier model.** Freehand leaves the decisions to the model, so it pays off when the model can make
-them well: with weaker models, traditional harnesses still do better ([Results](#results)).
+them well: with weaker models, traditional harnesses still do better ([Upstream Baseline Results](#results-upstream-baseline-only--not-re-benchmarked-on-freehand-nvm)).
 
 [Downloads](#pre-built-downloads-with-sha-384--sha-256-verification) · [Quick start](#quick-start) · [Context & Model Tuning Guide](docs/CONTEXT_AND_MODEL_TUNING_GUIDE.md) · [Paper](https://arxiv.org/abs/2612.02442) · [Usage](docs/usage.md) · [Gateways](docs/gateway.md) ·
 [Benchmarks](docs/benchmarks.md) · [Security](docs/security.md) · [Changelog](CHANGELOG.md)
@@ -42,8 +45,18 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 > container or VM for code you do not trust ([how](docs/container.md)), and read the
 > [security model](docs/security.md).
 
+> [!WARNING]
+> **Upstream Historical Benchmark Chart — Invalidated / Not Re-Evaluated on `FreeHand-NVM`:**
+> The chart below is reproduced verbatim from the original [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)
+> paper ([arXiv:2612.02442](https://arxiv.org/abs/2612.02442)) for historical reference only. Because `FreeHand-NVM`
+> modifies the runtime, native C99 ABI v7 core, L3 Virtual Context / Flash-IO storage layer, Resource/Loop Guards,
+> and desktop/web interfaces, **these figures are stale and non-representative of this modified build**. None of the
+> five end-to-end live-model benchmarks below have been re-run on `FreeHand-NVM`.
+
 <p align="center">
-  <img src="docs/assets/readme-header-benchmarks.png" alt="Freehand versus first-party harnesses, OpenCode, Pi and DeepSeek Harness, averaged over five benchmarks with GPT-6-astra and Claude Opus 5.5: best mean score (63.2%), lowest mean cost per task ($3.41) and fastest mean normalized time per task (31.7 minutes).">
+  <img src="docs/assets/readme-header-benchmarks.png" alt="Upstream microsoft/FreeHand historical baseline chart (arXiv:2612.02442) — NOT re-benchmarked on modified FreeHand-NVM build.">
+  <br>
+  <sub><em>Historical upstream baseline from <code>microsoft/FreeHand</code> (arXiv:2612.02442). Not valid for and not re-measured on modified <code>FreeHand-NVM</code>.</em></sub>
 </p>
 
 ## News
@@ -198,13 +211,27 @@ browser interface (`freehand web`) and a terminal interface, with streaming Mark
 per-turn undo, model switching, cost and context display, and HTML export.
 [`freehand acp`](docs/acp.md) also exposes the same agent over ACP v1 for editors and other local clients.
 
-## Results
+## Results (Upstream Baseline Only — Not Re-Benchmarked on `FreeHand-NVM`)
 
-Across 11 settings (five benchmarks with GPT-6-astra, Claude Opus 5.5 and Gemini 4 Carbon), Freehand had the highest
-score and the lowest cost in every one, and the shortest mean time per task. Against the first-party harnesses it
-scored 5.1 points higher at 45% lower cost, and it also beat OpenCode, Pi, DeepSeek Harness and the bash-only
-mini-swe-agent. In a controlled side-by-side rerun on the same machines and API endpoints, each of the other harnesses
-took 17–62% longer.
+> [!CAUTION]
+> **Benchmark Validity & Behavioral-Change Disclaimer:**
+> Every score, cost, and timing figure in the table below originates exclusively from the unmodified upstream
+> [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand) evaluation ([arXiv:2612.02442](https://arxiv.org/abs/2612.02442)).
+> **Do not interpret or cite these figures as measured results of `FreeHand-NVM`.**
+>
+> - **Why these baseline numbers are invalidated here:** `FreeHand-NVM` introduces substantial runtime, native ISO C99
+>   (ABI v7), L3 Virtual Context / Flash-IO storage, Resource Guard, Stream Loop Guard, token-estimation, and UI
+>   modifications that alter execution behavior and overhead relative to upstream.
+> - **What HAS been verified locally on `FreeHand-NVM` (offline only):** Strict ISO C99 compilation and 14 native core
+>   unit test suites, multi-engine MISRA-C:2023 / NASA Power-of-10 static analysis (0 errors on active Windows analyzers;
+>   `ubsan-core` skipped on Windows MinGW), Python 3.9 stdlib-only runtime import checks, `pyflakes` on modified modules,
+>   JS syntax checks, and offline `pytest` unit/parity/regression tests using mocked/fake providers.
+> - **What has NOT been tested or re-benchmarked:** End-to-end live-model evaluations (Terminal-Bench 4, Terminal-Bench
+>   Science, Agents' Last Exam, OSWorld 2.1, AutomationBench), real-API token/cost/latency regressions across providers,
+>   and full native Linux/macOS desktop GUI runs.
+
+For historical upstream baseline context only, across 11 settings in the original `microsoft/FreeHand` paper (five
+benchmarks with GPT-6-astra, Claude Opus 5.5 and Gemini 4 Carbon), the unmodified upstream harness reported:
 
 | Benchmark | Model | Freehand (score · cost per task) | First-party harness (score · cost per task) |
 |---|---|---|---|
